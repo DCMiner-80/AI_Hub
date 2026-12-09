@@ -6,11 +6,17 @@ AI Hub is a Rust desktop application using `egui`. It includes a chat interface 
 
 ## Download AI Hub v2.2.0
 
-The latest published release provides **Windows x64** and **Linux x64** portable packages:
+The release includes portable **Windows x64, Linux x64, macOS x64 (Intel), and macOS arm64 (Apple silicon)** packages:
 
 - [Linux x64 archive](https://github.com/DCMiner-80/AI_Hub/releases/download/v2.2.0/ai-hub-linux-x64.tar.gz)
 - [Windows x64 archive](https://github.com/DCMiner-80/AI_Hub/releases/download/v2.2.0/ai-hub-windows-x64.zip)
+- [macOS x64 (Intel) archive](https://github.com/DCMiner-80/AI_Hub/releases/download/v2.2.0/ai-hub-macos-x64.tar.gz)
+- [macOS arm64 (Apple silicon) archive](https://github.com/DCMiner-80/AI_Hub/releases/download/v2.2.0/ai-hub-macos-arm64.tar.gz)
 - [Release notes and all downloads](https://github.com/DCMiner-80/AI_Hub/releases/tag/v2.2.0)
+
+### macOS
+
+Choose the archive matching your Mac's processor, extract it, then run `./ai_hub_app` from Terminal in the extracted folder. These archives contain the app executable, not a `.app` bundle or installer. The binaries are not signed or notarized, so macOS may warn or block them; only proceed if you independently trust the release.
 
 ### Linux
 
@@ -25,7 +31,7 @@ If Linux says the file is not executable, run `chmod +x ./ai_hub_app` and try ag
 1. Download and extract `ai-hub-windows-x64.zip`.
 2. Run `ai_hub_app.exe`.
 
-These are portable archives, not installers. Only run software you trust. macOS does **not** currently have a verified downloadable package; build from source only if you are comfortable with Rust and native dependencies. The repository's macOS build jobs have not yet produced a confirmed release archive.
+These are portable archives, not installers. Only run software you trust.
 
 ## What the app currently does
 
@@ -55,7 +61,7 @@ If Hermes cannot start, confirm it runs in a regular terminal and is available i
 - **Model search does not install a result.** Search results do not configure an inference runtime.
 - **Downloads require valid manifest entries and URLs.** The app currently creates a placeholder manifest; do not assume arbitrary catalog models can be downloaded or run.
 - **Gateway and MCP tool listings are not a security sandbox.** Review the permissions and configuration of any external tools or services yourself.
-- **Platform availability:** v2.2.0 release archives are verified for Windows x64 and Linux x64. macOS release packaging remains unverified and is not included in this release.
+- **Platform availability:** v2.2.0 release archives are verified for Windows x64, Linux x64, macOS x64 (Intel), and macOS arm64 (Apple silicon). The macOS archives contain unsigned executables and are not signed or notarized installers.
 
 ## Build from source
 
