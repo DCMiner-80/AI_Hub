@@ -60,12 +60,12 @@ jobs:
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/${{ matrix.target }}/release/${{ matrix.executable }} -DestinationPath ${{ matrix.archive }} -Force
+        run: Compress-Archive -Path target-build/${{ matrix.target }}/release/${{ matrix.executable }} -DestinationPath ${{ matrix.archive }} -Force
 
       - name: Package macOS and Linux
         if: runner.os != 'Windows'
         shell: bash
-        run: tar -czf ${{ matrix.archive }} -C target/${{ matrix.target }}/release ${{ matrix.executable }}
+        run: tar -czf ${{ matrix.archive }} -C target-build/${{ matrix.target }}/release ${{ matrix.executable }}
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4

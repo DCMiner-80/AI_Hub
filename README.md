@@ -70,13 +70,15 @@ cargo build --release
 cargo test --workspace
 ```
 
-The repository's Cargo configuration places build output under `target-build\`. The release executable is:
+The repository's Cargo configuration places native build output under `target-build/<Rust-target>/release/`. For example:
 
 ```text
-target-build\release\ai_hub_app.exe
+Windows: target-build/x86_64-pc-windows-msvc/release/ai_hub_app.exe
+Linux:   target-build/x86_64-unknown-linux-gnu/release/ai_hub_app
+macOS:   target-build/<x86_64-apple-darwin or aarch64-apple-darwin>/release/ai_hub_app
 ```
 
-This separate output folder avoids trying to replace `target\debug\ai_hub_app.exe` when that older build is still running.
+The separate output folder avoids trying to replace `target/debug/ai_hub_app.exe` when an older Windows build is still running.
 
 ## Local data
 
