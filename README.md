@@ -1,101 +1,104 @@
 # AI Hub
 
-AI Hub is a cross-platform desktop application built with Rust and `egui`. It provides a chat-style interface for configured model adapters, a local Hermes CLI agent option, model-catalog search, and a panel for model downloads and gateway controls.
+AI Hub is a Rust desktop application using `egui`. It includes a chat interface for its registered model adapters, an optional local Hermes CLI agent, Hugging Face model search, model-download controls, and a Hermes gateway control.
 
-> **Current status:** This project is evolving. The Hermes agent is the most directly usable chat option when Hermes CLI is installed and configured. The bundled Candle adapter is a prototype, not a complete local text-generation integration. See [Current capabilities and limitations](#current-capabilities-and-limitations) before choosing a backend.
+> **Status:** AI Hub is still under active development. Hermes CLI is the most practical chat option when installed and configured. The built-in Candle adapter is a prototype and does not yet produce normal conversational responses. Read [Current capabilities and limitations](#current-capabilities-and-limitations) before choosing a backend.
 
-## Download
+## Download AI Hub v2.2.0
 
-The current release package is **v2.1.0**:
+The latest published release provides **Windows x64** and **Linux x64** portable packages:
 
-**[View AI Hub v2.1.0](https://github.com/DCMiner-80/AI_Hub/releases/tag/v2.1.0)**
+- [Linux x64 archive](https://github.com/DCMiner-80/AI_Hub/releases/download/v2.2.0/ai-hub-linux-x64.tar.gz)
+- [Windows x64 archive](https://github.com/DCMiner-80/AI_Hub/releases/download/v2.2.0/ai-hub-windows-x64.zip)
+- [Release notes and all downloads](https://github.com/DCMiner-80/AI_Hub/releases/tag/v2.2.0)
 
-- Windows: download `ai_hub_app_windows_x64.zip`, extract it, and run `ai_hub_app.exe`.
-- macOS/Linux: build from source until the cross-platform workflow publishes native archives.
-- Future macOS releases include x64 and arm64 archives; Linux releases include x64 archives. Releases after this update will publish `ai-hub-macos-x64.tar.gz` and `ai-hub-linux-x64.tar.gz` for the workflow builds.
+### Linux
 
-These are portable packages, not installers. Windows may show its normal warning for applications downloaded from the internet; only run software you trust. Hermes agent requests require Hermes CLI installed separately.
+1. Download `ai-hub-linux-x64.tar.gz` and extract it.
+2. Install the desktop libraries required by your distribution (GTK 3, X11/XCB, XKB, and OpenSSL runtime libraries may be needed).
+3. Run `./ai_hub_app` from a terminal in the extracted folder.
+
+If Linux says the file is not executable, run `chmod +x ./ai_hub_app` and try again. This package is for x86-64 Linux, not ARM Linux.
+
+### Windows
+
+1. Download and extract `ai-hub-windows-x64.zip`.
+2. Run `ai_hub_app.exe`.
+
+These are portable archives, not installers. Only run software you trust. macOS does **not** currently have a verified downloadable package; build from source only if you are comfortable with Rust and native dependencies. The repository's macOS build jobs have not yet produced a confirmed release archive.
 
 ## What the app currently does
 
-- **Chat and model selection:** Choose between the adapters registered by the app. A request is sent only to the selected adapter.
-- **Hermes agent:** Runs the locally installed `hermes` command using `hermes chat --prompt ...`. The app asks for approval before each agent request because the CLI may have tools configured on your computer.
-- **Model catalog search:** Searches Hugging Face's public model catalog and displays matching model names and available popularity details. Search results are informational; they are not automatically installed or made usable in chat.
-- **Downloads panel:** Displays download progress and success or failure messages for entries in the app's generated model manifest. You can choose a model-storage folder.
-- **Gateway control:** Offers a control for starting/stopping the Hermes gateway process. Configure and test the Hermes gateway separately before enabling it; the UI cannot verify external chat-service credentials or routing.
-- **Interface options:** Dark/light appearance, generation settings, prompt history, and resizable panels.
+- **Choose a model adapter:** Send a request to one of the adapters registered in the app.
+- **Hermes agent:** Runs the locally installed Hermes CLI. The app asks for approval before each agent request because the CLI may have access to tools configured on your computer.
+- **Search Hugging Face:** Shows public model-catalog results and available popularity details. Search results are informational; searching does not install or configure a model.
+- **Download panel:** Shows progress and completion/failure for entries in the app's model manifest, and lets you choose the storage folder.
+- **Hermes gateway control:** Starts or stops the Hermes gateway command. Configure and test the gateway separately; AI Hub cannot validate external service credentials or routing.
+- **Interface options:** Dark/light themes, generation settings, prompt history, and resizable panels.
 
 ## Hermes agent setup
 
-Install and configure Hermes CLI separately, following the instructions from its maintainer. AI Hub looks for the executable at either:
+Install and configure Hermes CLI separately, following the instructions from its maintainer. AI Hub checks for the executable in these locations, then falls back to searching `PATH`:
 
-- Windows: `%LOCALAPPDATA%\hermes\bin\hermes.exe`, or `hermes.exe` on `PATH`.
-- macOS: `~/Library/Application Support/Hermes/bin/hermes`, or `hermes` on `PATH`.
-- Linux: `$XDG_CONFIG_HOME/hermes/bin/hermes` or `~/.config/hermes/bin/hermes`, or `hermes` on `PATH`.
+- Windows: `%LOCALAPPDATA%\hermes\bin\hermes.exe` or `hermes.exe` on `PATH`.
+- macOS: `~/Library/Application Support/Hermes/bin/hermes` or `hermes` on `PATH`.
+- Linux: `$XDG_CONFIG_HOME/hermes/bin/hermes` (normally `~/.config/hermes/bin/hermes`) or `hermes` on `PATH`.
 
-In AI Hub, select the Hermes agent, review the warning about CLI-enabled tools, check **Approve the next agent request**, then send your prompt. Approval is one-use and is requested again for the next request. The app forwards the system instructions and your task to the CLI. Do not send passwords, API keys, or other sensitive information unless you understand how your local Hermes configuration handles prompts and tools.
+Select the Hermes agent, review the warning about CLI-enabled tools, check **Approve the next agent request**, and send your task. Approval applies to one request only. The app passes your task and system instructions to Hermes. Avoid sending passwords, API keys, or other sensitive information unless you understand how your local Hermes setup handles prompts and tools.
 
-If the agent cannot start, confirm Hermes works in a regular terminal and that the executable is in one of the locations above. AI Hub displays a launch error if the command cannot be started.
+If Hermes cannot start, confirm it runs in a regular terminal and is available in one of the locations above.
 
 ## Current capabilities and limitations
 
-- **The local Candle adapter is not yet a complete chat model.** Its current code opens the configured path (currently the app's working directory), feeds placeholder token IDs, and reports a token ID rather than decoding generated text. Selecting it will not provide normal conversational answers. A valid GGUF model path, tokenizer, prompt handling, and token decoding still need to be implemented.
-- **Using any AI provider is not automatic.** The app currently registers a local Candle adapter and Hermes CLI adapter; it does not yet include configurable cloud-provider APIs, API-key management, or parallel multi-model answers.
-- **Catalog search does not install a result.** It only shows model metadata; selecting a result does not configure a runtime.
-- **Downloads depend on valid manifest entries and URLs.** The app currently generates a placeholder manifest on startup; do not assume arbitrary catalog entries can be downloaded or run.
-- **External gateways and MCP integrations are not verified by this app.** Configure them with their own tools and credentials; the displayed tool registry is informational.
-- The existing v2.1.0 release is a Windows x64 ZIP. Cross-platform archives are added by the updated GitHub Actions workflow; macOS x64 and Linux x64 are the first CI targets.
+- **Local Candle is a prototype, not a finished chat model.** Its current implementation uses placeholder token IDs and does not decode generated text into a normal response.
+- **No general cloud-provider configuration yet.** The app does not currently have configurable cloud APIs, API-key management, or parallel multi-model responses.
+- **Model search does not install a result.** Search results do not configure an inference runtime.
+- **Downloads require valid manifest entries and URLs.** The app currently creates a placeholder manifest; do not assume arbitrary catalog models can be downloaded or run.
+- **Gateway and MCP tool listings are not a security sandbox.** Review the permissions and configuration of any external tools or services yourself.
+- **Platform availability:** v2.2.0 release archives are verified for Windows x64 and Linux x64. macOS release packaging remains unverified and is not included in this release.
 
 ## Build from source
 
-### Windows prerequisites
+### Requirements
 
-- Rust stable toolchain with Cargo.
-- Windows C++ build tools required by the Rust desktop dependencies.
-- For Hermes agent requests, a separately installed and configured Hermes CLI.
-
-### macOS and Linux prerequisites
-
-- Rust stable toolchain with Cargo.
-- Platform graphics/build dependencies for `egui`/`glow` and native folder dialogs.
-- Linux: GTK/X11 development packages, XKB, XCB, PKG-Config, and OpenSSL development headers.
+- Rust stable toolchain and Cargo.
+- Windows: Windows C++ build tools required by Rust desktop dependencies.
 - macOS: Xcode Command Line Tools.
-
-### Build and test
+- Linux: GTK 3, X11/XCB, XKB, `pkg-config`, OpenSSL development headers, and a supported desktop environment.
+- Hermes agent use requires a separately installed Hermes CLI.
 
 From the repository folder:
 
-```text
+```sh
 cargo build --release
 cargo test --workspace
 ```
 
-The repository's Cargo configuration places native build output under `target-build/<Rust-target>/release/`. For example:
+Cargo output is configured under `target-build/`. For cross-platform CI builds, the native executable is placed under `target-build/<rust-target>/release/`, for example:
 
 ```text
-Windows: target-build/x86_64-pc-windows-msvc/release/ai_hub_app.exe
-Linux:   target-build/x86_64-unknown-linux-gnu/release/ai_hub_app
-macOS:   target-build/<x86_64-apple-darwin or aarch64-apple-darwin>/release/ai_hub_app
+Linux x64:   target-build/x86_64-unknown-linux-gnu/release/ai_hub_app
+Windows x64: target-build/x86_64-pc-windows-msvc/release/ai_hub_app.exe
+macOS x64:   target-build/x86_64-apple-darwin/release/ai_hub_app
+macOS arm64: target-build/aarch64-apple-darwin/release/ai_hub_app
 ```
-
-The separate output folder avoids trying to replace `target/debug/ai_hub_app.exe` when an older Windows build is still running.
 
 ## Local data
 
-The application stores prompt history and generated configuration through platform data-directory APIs:
+Prompt history, generated configuration, and model files use the platform's application-data location:
 
 - Windows: `%LOCALAPPDATA%\AI_Hub_App\`
 - macOS: `~/Library/Application Support/AI_Hub_App/`
 - Linux: `$XDG_DATA_HOME/AI_Hub_App/`, or `~/.local/share/AI_Hub_App/`
 
-Model downloads are placed in the selected model directory. Back up files you want to keep before removing them.
+Model downloads go to the selected model directory. Back up files you want to keep before removing them.
 
-## Security and privacy notes
+## Security and privacy
 
-- AI Hub does not provide its own cloud API-key vault or cloud-model connection at this time.
-- Prompts sent to Hermes are handled by your local Hermes installation and any tools or services that installation is configured to use.
-- Model downloads and catalog search make network requests. Only use model files and download links from sources you trust.
-- Review permissions for external tools and gateways before enabling them. Do not assume a process labelled secure or sandboxed is actually isolated.
+- AI Hub does not provide a cloud API-key vault or general cloud-model integration.
+- Prompts sent to Hermes are handled by your local Hermes installation and any tools or services it uses.
+- Catalog search and downloads make network requests. Use model files and download links only from sources you trust.
+- Review permissions for external tools and gateways; do not assume that a program labelled secure or sandboxed is isolated.
 
 ## License
 
