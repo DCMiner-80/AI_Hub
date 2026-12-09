@@ -34,6 +34,10 @@ Includes recent updates across versions `v0.2.0` through `v0.4.0`. For detailed 
 
 ---
 
+## AI Agent
+
+The terminal can run the Hermes agent through its local CLI. The app asks for approval before each agent request because the CLI may have access to tools configured on this computer. Install the Hermes CLI separately and make it available as `%LOCALAPPDATA%\hermes\bin\hermes.exe` or on `PATH`; without it, the app will show an agent launch error.
+
 ## 🛡️ License
 
 Distributed under the MIT License.

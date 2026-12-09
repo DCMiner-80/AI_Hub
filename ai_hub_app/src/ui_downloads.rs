@@ -1,10 +1,10 @@
-﻿use std::path::PathBuf;
+use crate::download_scheduler::DownloadScheduler;
+use crate::downloader_ui::DownloadMsg;
+use crate::ui::{render_download_progress_bar, DownloadProgress};
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use sysinfo::System;
-use crate::downloader_ui::DownloadMsg;
-use crate::download_scheduler::DownloadScheduler;
-use crate::ui::{DownloadProgress, render_download_progress_bar};
 
 pub struct DownloadsPanel {
     pub manifest_path: PathBuf,
@@ -12,12 +12,18 @@ pub struct DownloadsPanel {
     pub rx: Option<Receiver<DownloadMsg>>,
     pub progress: Option<(u64, u64)>,
     pub downloading_id: Option<String>,
+    pub status: Option<(String, bool)>,
     pub scheduler: Option<Arc<DownloadScheduler>>,
     sys_monitor: System,
 }
 
 impl DownloadsPanel {
-    pub fn new(manifest_path: PathBuf, models_dir: PathBuf, rx: Receiver<DownloadMsg>, scheduler: Arc<DownloadScheduler>) -> Self {
+    pub fn new(
+        manifest_path: PathBuf,
+        models_dir: PathBuf,
+        rx: Receiver<DownloadMsg>,
+        scheduler: Arc<DownloadScheduler>,
+    ) -> Self {
         let mut sys_monitor = System::new_all();
         sys_monitor.refresh_memory();
         Self {
@@ -26,6 +32,7 @@ impl DownloadsPanel {
             rx: Some(rx),
             progress: None,
             downloading_id: None,
+            status: None,
             scheduler: Some(scheduler),
             sys_monitor,
         }
@@ -36,13 +43,21 @@ impl DownloadsPanel {
         if let Some(ref rx) = self.rx {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
-                    DownloadMsg::Progress { id, downloaded, total } => {
+                    DownloadMsg::Progress {
+                        id,
+                        downloaded,
+                        total,
+                    } => {
                         self.downloading_id = Some(id);
                         self.progress = Some((downloaded, total));
                     }
-                    DownloadMsg::Done { id: _, ok: _ } => {
+                    DownloadMsg::Done { id, ok } => {
                         self.progress = None;
                         self.downloading_id = None;
+                        self.status = Some(match ok {
+                            Ok(()) => (format!("{} downloaded successfully", id), true),
+                            Err(error) => (format!("{} download failed: {}", id, error), false),
+                        });
                     }
                 }
             }
@@ -51,13 +66,17 @@ impl DownloadsPanel {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, app_state: &mut crate::ui::AppState) {
         ui.vertical(|ui| {
-            ui.heading("Configuration & Deployment Hub");
+            ui.heading("Downloads and configuration");
+            if let Some((message, success)) = &self.status {
+                let color = if *success { egui::Color32::LIGHT_GREEN } else { egui::Color32::LIGHT_RED };
+                ui.colored_label(color, message);
+            }
             ui.separator();
 
             // 1. Feature 1: Hermes Messaging Gateway Toggle Controls Widget
             ui.group(|ui| {
                 ui.heading("🌐 Hermes Cross-Platform Messaging Gateway");
-                ui.small("Deploy your agent loop into production live chat rooms instantly:");
+                ui.small("Start the Hermes messaging gateway process configured on this computer.");
                 ui.add_space(4.0);
 
                 let old_status = app_state.gateway_active;
@@ -169,4 +188,3 @@ impl DownloadsPanel {
         });
     }
 }
-
