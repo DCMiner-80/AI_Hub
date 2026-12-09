@@ -20,8 +20,18 @@ fn main() -> eframe::Result<()> {
     let (_ui_tx, ui_rx) = tokio::sync::mpsc::channel(64);
 
     let enable_hardware_acceleration = true;
-    let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    let hermes_base_dir = std::path::PathBuf::from(local_app_data).join("hermes");
+    let hermes_base_dir = if cfg!(target_os = "windows") {
+        let local_app_data = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
+        std::path::PathBuf::from(local_app_data).join("hermes")
+    } else if cfg!(target_os = "macos") {
+        dirs::data_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("Hermes")
+    } else {
+        dirs::config_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join("hermes")
+    };
 
     // Connect both standard Candle models and the autonomous Hermes Agent loop side-by-side
     let active_models: Vec<Arc<dyn ai_hub_core::ModelAdapter>> = vec![

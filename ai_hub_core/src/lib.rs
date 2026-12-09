@@ -324,11 +324,12 @@ impl ModelAdapter for HermesAgentAdapter {
         tx: tokio::sync::mpsc::Sender<String>,
     ) -> Result<(), String> {
         let prompt_str = prompt.to_string();
-        let preferred_executable = self.environment_path.join("bin").join("hermes.exe");
+        let executable_name = if cfg!(target_os = "windows") { "hermes.exe" } else { "hermes" };
+        let preferred_executable = self.environment_path.join("bin").join(executable_name);
         let executable = if preferred_executable.is_file() {
             preferred_executable
         } else {
-            std::path::PathBuf::from("hermes")
+            std::path::PathBuf::from(executable_name)
         };
 
         std::thread::spawn(move || {
@@ -406,9 +407,17 @@ impl HermesProcessController {
                 .ok()
         } else {
             println!("Gateway Controller: Terminating messaging channels...");
-            let _ = std::process::Command::new("taskkill")
-                .args(&["/F", "/IM", "hermes.exe"])
-                .output();
+            if cfg!(target_os = "windows") {
+                let _ = std::process::Command::new("taskkill")
+                    .args(&["/F", "/IM", "hermes.exe"])
+                    .output();
+            } else {
+                let _ = std::process::Command::new("hermes")
+                    .args(&["gateway", "stop"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
             None
         }
     }

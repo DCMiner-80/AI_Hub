@@ -1,20 +1,20 @@
 # AI Hub
 
-AI Hub is a Windows desktop application built with Rust and `egui`. It provides a chat-style interface for configured model adapters, a local Hermes CLI agent option, model-catalog search, and a panel for model downloads and gateway controls.
+AI Hub is a cross-platform desktop application built with Rust and `egui`. It provides a chat-style interface for configured model adapters, a local Hermes CLI agent option, model-catalog search, and a panel for model downloads and gateway controls.
 
 > **Current status:** This project is evolving. The Hermes agent is the most directly usable chat option when Hermes CLI is installed and configured. The bundled Candle adapter is a prototype, not a complete local text-generation integration. See [Current capabilities and limitations](#current-capabilities-and-limitations) before choosing a backend.
 
-## Download for Windows
+## Download
 
-The latest published package is **v2.1.0**, a portable Windows x64 ZIP:
+The current release package is **v2.1.0**:
 
-**[Download AI Hub v2.1.0](https://github.com/DCMiner-80/AI_Hub/releases/tag/v2.1.0)**
+**[View AI Hub v2.1.0](https://github.com/DCMiner-80/AI_Hub/releases/tag/v2.1.0)**
 
-1. Download `ai_hub_app_windows_x64.zip` from the release page.
-2. Extract the ZIP to a folder you can write to.
-3. Run `ai_hub_app.exe`.
+- Windows: download `ai_hub_app_windows_x64.zip`, extract it, and run `ai_hub_app.exe`.
+- macOS/Linux: build from source until the cross-platform workflow publishes native archives.
+- Future macOS releases include x64 and arm64 archives; Linux releases include x64 archives. Releases after this update will publish `ai-hub-macos-x64.tar.gz` and `ai-hub-linux-x64.tar.gz` for the workflow builds.
 
-This is a portable executable, not an installer. Windows may show its normal warning for applications downloaded from the internet; only run software you trust. Hermes agent requests require Hermes CLI installed separately.
+These are portable packages, not installers. Windows may show its normal warning for applications downloaded from the internet; only run software you trust. Hermes agent requests require Hermes CLI installed separately.
 
 ## What the app currently does
 
@@ -29,8 +29,9 @@ This is a portable executable, not an installer. Windows may show its normal war
 
 Install and configure Hermes CLI separately, following the instructions from its maintainer. AI Hub looks for the executable at either:
 
-- `%LOCALAPPDATA%\hermes\bin\hermes.exe`, or
-- `hermes` on your Windows `PATH`.
+- Windows: `%LOCALAPPDATA%\hermes\bin\hermes.exe`, or `hermes.exe` on `PATH`.
+- macOS: `~/Library/Application Support/Hermes/bin/hermes`, or `hermes` on `PATH`.
+- Linux: `$XDG_CONFIG_HOME/hermes/bin/hermes` or `~/.config/hermes/bin/hermes`, or `hermes` on `PATH`.
 
 In AI Hub, select the Hermes agent, review the warning about CLI-enabled tools, check **Approve the next agent request**, then send your prompt. Approval is one-use and is requested again for the next request. The app forwards the system instructions and your task to the CLI. Do not send passwords, API keys, or other sensitive information unless you understand how your local Hermes configuration handles prompts and tools.
 
@@ -43,21 +44,28 @@ If the agent cannot start, confirm Hermes works in a regular terminal and that t
 - **Catalog search does not install a result.** It only shows model metadata; selecting a result does not configure a runtime.
 - **Downloads depend on valid manifest entries and URLs.** The app currently generates a placeholder manifest on startup; do not assume arbitrary catalog entries can be downloaded or run.
 - **External gateways and MCP integrations are not verified by this app.** Configure them with their own tools and credentials; the displayed tool registry is informational.
-- The published ZIP is a **Windows x64** build. Other operating systems and CPU architectures are not packaged here.
+- The existing v2.1.0 release is a Windows x64 ZIP. Cross-platform archives are added by the updated GitHub Actions workflow; macOS x64 and Linux x64 are the first CI targets.
 
-## Build from source (Windows)
+## Build from source
 
-### Prerequisites
+### Windows prerequisites
 
 - Rust stable toolchain with Cargo.
 - Windows C++ build tools required by the Rust desktop dependencies.
 - For Hermes agent requests, a separately installed and configured Hermes CLI.
 
+### macOS and Linux prerequisites
+
+- Rust stable toolchain with Cargo.
+- Platform graphics/build dependencies for `egui`/`glow` and native folder dialogs.
+- Linux: GTK/X11 development packages, XKB, XCB, PKG-Config, and OpenSSL development headers.
+- macOS: Xcode Command Line Tools.
+
 ### Build and test
 
 From the repository folder:
 
-```powershell
+```text
 cargo build --release
 cargo test --workspace
 ```
@@ -72,11 +80,11 @@ This separate output folder avoids trying to replace `target\debug\ai_hub_app.ex
 
 ## Local data
 
-The application stores its prompt history, generated model manifest, and model files under your Windows local application data folder, usually:
+The application stores prompt history and generated configuration through platform data-directory APIs:
 
-```text
-%LOCALAPPDATA%\AI_Hub_App\
-```
+- Windows: `%LOCALAPPDATA%\AI_Hub_App\`
+- macOS: `~/Library/Application Support/AI_Hub_App/`
+- Linux: `$XDG_DATA_HOME/AI_Hub_App/`, or `~/.local/share/AI_Hub_App/`
 
 Model downloads are placed in the selected model directory. Back up files you want to keep before removing them.
 
