@@ -25,12 +25,12 @@ jobs:
             archive: ai-hub-windows-x64.zip
             executable: ai_hub_app.exe
           - name: macOS x64
-            runner: macos-13
+            runner: macos-15-intel
             target: x86_64-apple-darwin
             archive: ai-hub-macos-x64.tar.gz
             executable: ai_hub_app
           - name: macOS arm64
-            runner: macos-14
+            runner: macos-15
             target: aarch64-apple-darwin
             archive: ai-hub-macos-arm64.tar.gz
             executable: ai_hub_app
