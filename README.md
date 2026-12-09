@@ -1,6 +1,6 @@
 ﻿# 💻 AI Hub - Desktop Model Downloader & Terminal
 
-AI Hub is a highly optimized, native Windows desktop application built in Rust using the **egui** framework. It acts as an interactive bridge to open-source LLMs, featuring multi-threaded chunked download pipelines, background asynchronous task workers, local file integrity gates, and direct integration with **Candle** for GPU/hardware acceleration.
+AI Hub Cross Platform is a highly optimized, native Windows desktop application built in Rust using the **egui** framework. It acts as an interactive bridge to open-source LLMs, featuring multi-threaded chunked download pipelines, background asynchronous task workers, local file integrity gates, and direct integration with **Candle** for GPU/hardware acceleration.
 
 ---
 
