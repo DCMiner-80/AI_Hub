@@ -86,13 +86,20 @@ impl LoadedLocalModel {
             )
         })?;
         let path = parent.join(downloader::TOKENIZER_FILE_NAME);
-        if !path.is_file() {
-            return Err(format!(
-                "Tokenizer file not found at {}. Download the model again so tokenizer.json is stored next to the GGUF file.",
-                path.display()
-            ));
+        if path.is_file() {
+            return Ok(path);
         }
-        Ok(path)
+        // A tokenizer.json in the models folder also applies to a model in a subfolder.
+        if let Some(models_folder) = parent.parent() {
+            let in_models_folder = models_folder.join(downloader::TOKENIZER_FILE_NAME);
+            if in_models_folder.is_file() {
+                return Ok(in_models_folder);
+            }
+        }
+        Err(format!(
+            "Tokenizer file not found at {}. Put tokenizer.json next to the GGUF file or in the models folder.",
+            path.display()
+        ))
     }
 }
 

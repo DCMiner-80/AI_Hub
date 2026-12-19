@@ -50,7 +50,9 @@ Cargo workspace with two crates:
   connected and no MCP config is read.
 
 Model files are stored in `%APPDATA%\AI_Hub\models\<model_id>\` (from `dirs::data_dir()`),
-and sessions in `%APPDATA%\AI_Hub\sessions\`.
+and sessions in `%APPDATA%\AI_Hub\sessions\`. The Models tab also scans a `models` folder next
+to the executable and in the current folder when it exists. A `tokenizer.json` in a scanned
+models folder applies to loose `*.gguf` files and to models in subfolders.
 
 ---
 

@@ -16,6 +16,29 @@ pub fn models_dir() -> PathBuf {
     app_data_dir().join("models")
 }
 
+/// Models folders to scan. The app data models folder comes first. A `models` folder next to
+/// the executable and in the current folder are scanned too when they exist, so models placed
+/// beside the app (for example `Desktop\AI_Hub\models`) are found.
+pub fn models_search_dirs() -> Vec<PathBuf> {
+    let primary = models_dir();
+    let mut dirs = vec![primary.clone()];
+    let mut extras = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            extras.push(dir.join("models"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        extras.push(cwd.join("models"));
+    }
+    for dir in extras {
+        if dir != primary && dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 pub fn sessions_dir() -> PathBuf {
     app_data_dir().join("sessions")
 }
