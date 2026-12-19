@@ -1,6 +1,6 @@
 use crate::ui_downloads::DownloadsPanel;
 use crate::worker::{PromptTarget, TaskRequest, TaskSender, UiMessage};
-use ai_hub_core::downloader::{discover_local_models, LocalModel, ModelsManifest};
+use ai_hub_core::downloader::{discover_local_models_in, LocalModel, ModelsManifest};
 use ai_hub_core::ollama::{self, OllamaModel};
 use ai_hub_core::session_manager::SessionManager;
 use ai_hub_core::InferenceOptions;
@@ -126,7 +126,8 @@ impl AppState {
     /// Rescan the models folder and the Ollama app, and keep the selection valid.
     pub fn refresh_models(&mut self) {
         let manifest = ModelsManifest::load_or_embedded(&self.manifest_path);
-        self.local_models = discover_local_models(&self.models_dir, &manifest);
+        let search_dirs = crate::paths::models_search_dirs();
+        self.local_models = discover_local_models_in(&search_dirs, &manifest);
         match ollama::list_models(&ollama::base_url()) {
             Ok(models) => {
                 self.ollama_models = models;
@@ -349,6 +350,12 @@ fn render_models_tab(ui: &mut egui::Ui, app: &mut AppState) {
         ui.label("Models folder:");
         ui.monospace(app.models_dir.to_string_lossy());
     });
+    for dir in crate::paths::models_search_dirs().into_iter().skip(1) {
+        ui.horizontal(|ui| {
+            ui.label("Also scanned:");
+            ui.monospace(dir.to_string_lossy());
+        });
+    }
     if ui.button("🔄 Rescan models folder").clicked() {
         app.refresh_models();
     }
@@ -366,8 +373,8 @@ fn render_models_tab(ui: &mut egui::Ui, app: &mut AppState) {
         .show(ui, |ui| {
             ui.strong("Models folder");
             if app.local_models.is_empty() {
-                ui.weak("No downloaded models were found in the models folder.");
-                ui.small("Open the Chat tab, show the Downloader window, and download a model.");
+                ui.weak("No downloaded models were found in the models folders.");
+                ui.small("Copy a model file into the models folder shown above and press Rescan models folder.");
             }
             for model in &app.local_models {
                 let is_selected = model.id == active_id;
