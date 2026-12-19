@@ -1,101 +1,55 @@
-﻿use serde::{Serialize, Deserialize};
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::path::Path;
-use std::io::{Write, Read};
 
-use candle_core::{Device, Tensor};
+use candle_core::{DType, Device, Tensor};
 use candle_transformers::generation::LogitsProcessor;
 use candle_transformers::models::quantized_llama::ModelWeights;
 
-pub mod downloader {
-    use super::*;
+pub mod downloader;
+pub mod session_manager;
 
-    #[derive(Serialize, Deserialize, Debug, Clone)]
-    pub struct ModelsManifest {
-        pub models: Vec<ModelInfo>,
-    }
+/// True when this crate was compiled with the optional `cuda` feature.
+pub const CUDA_FEATURE_ENABLED: bool = cfg!(feature = "cuda");
 
-    impl ModelsManifest {
-        pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self, String> {
-            if path.as_ref().exists() {
-                let file_str = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-                serde_json::from_str(&file_str).map_err(|e| e.to_string())
-            } else {
-                // Feature 2: Injected real, functional lightweight Llama 3.2 1B GGUF mirror URL
-                Ok(Self {
-                    models: vec![
-                        ModelInfo {
-                            id: "Llama-3.2-1B-Instruct-Q4_K_M".to_string(),
-                            name: "https://huggingface.co".to_string(),
-                        }
-                    ]
-                })
-            }
-        }
-    }
+/// Maximum number of tokens (prompt + reply) kept in the model context.
+pub const MAX_CONTEXT_TOKENS: usize = 2048;
 
-    pub fn download_and_extract_model(
-        _manifest: &ModelsManifest,
-        model_url: &str,
-        dest_dir: &Path,
-        cb: Arc<dyn Fn(u64, u64) + Send + Sync>
-    ) -> Result<OkMarker, String> {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("AI-Hub-Desktop-App")
-            .build()
-            .map_err(|e| e.to_string())?;
-
-        let file_name = model_url.split('/').last().unwrap_or("model.gguf");
-        let output_path = dest_dir.join(file_name);
-        
-        std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-        let mut file = std::fs::File::create(output_path).map_err(|e| e.to_string())?;
-
-        let mut response = client.get(model_url).send().map_err(|e| e.to_string())?;
-        let total_size = response.content_length().unwrap_or(0);
-
-        let mut buffer = vec![0; 16384];
-        let mut downloaded: u64 = 0;
-
-        loop {
-            let byte_count = response.read(&mut buffer).map_err(|e| e.to_string())?;
-            if byte_count == 0 { break; }
-            
-            file.write_all(&buffer[..byte_count]).map_err(|e| e.to_string())?;
-            downloaded += byte_count as u64;
-            cb(downloaded, total_size);
-        }
-
-        Ok(OkMarker)
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct OkMarker;
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct ModelInfo {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ModelResponse {
-    pub text: String,
-}
+/// Token IDs that end a Llama 3 generation if the tokenizer does not expose them by name.
+const FALLBACK_EOS_TOKENS: [u32; 2] = [128009, 128001];
 
 #[derive(Debug, Clone)]
 pub struct InferenceOptions {
     pub prompt: String,
+    pub system_prompt: String,
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub max_tokens: usize,
+    pub seed: u64,
+    pub use_gpu: bool,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Default for InferenceOptions {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            system_prompt: "You are a helpful AI assistant.".to_string(),
+            temperature: Some(0.7),
+            top_p: Some(0.9),
+            max_tokens: 512,
+            seed: 42,
+            use_gpu: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 pub trait ModelAdapter: Send + Sync {
     fn name(&self) -> String;
-    fn info(&self) -> ModelInfo;
     fn generate_stream(
         &self,
         prompt: &str,
@@ -106,38 +60,160 @@ pub trait ModelAdapter: Send + Sync {
 
 pub struct LoadedLocalModel {
     pub name: String,
-    pub file_path: std::path::PathBuf,
-    pub use_gpu: bool,
+    pub file_path: PathBuf,
 }
 
 impl LoadedLocalModel {
-    pub fn new(name: String, path: std::path::PathBuf, use_gpu: bool) -> Self {
-        Self { name, file_path: path, use_gpu }
+    pub fn new(name: String, file_path: PathBuf) -> Self {
+        Self { name, file_path }
+    }
+
+    /// The tokenizer must be stored next to the model file as `tokenizer.json`.
+    pub fn tokenizer_path(&self) -> Result<PathBuf, String> {
+        let parent = self.file_path.parent().ok_or_else(|| {
+            format!(
+                "Model path has no parent folder: {}",
+                self.file_path.display()
+            )
+        })?;
+        let path = parent.join(downloader::TOKENIZER_FILE_NAME);
+        if !path.is_file() {
+            return Err(format!(
+                "Tokenizer file not found at {}. Download the model again so tokenizer.json is stored next to the GGUF file.",
+                path.display()
+            ));
+        }
+        Ok(path)
     }
 }
 
 impl ModelAdapter for LoadedLocalModel {
-    fn name(&self) -> String { self.name.clone() }
-    fn info(&self) -> ModelInfo {
-        ModelInfo { id: self.name.clone(), name: self.file_path.to_string_lossy().into_owned() }
+    fn name(&self) -> String {
+        self.name.clone()
     }
+
     fn generate_stream(
         &self,
         prompt: &str,
-        _options: InferenceOptions,
+        options: InferenceOptions,
         tx: tokio::sync::mpsc::Sender<String>,
     ) -> Result<(), String> {
-        let mut engine = LocalCandleEngine::load_gguf_model(&self.file_path, self.use_gpu)?;
-        let dummy_tokens = vec![1u32, 2u32, 3u32]; 
-        
-        let target_device = if self.use_gpu { "GPU Hardware Acceleration (CUDA/DirectML)" } else { "CPU Loop" };
-        let _ = tx.blocking_send(format!(" [Evaluating weights offline via Llama core engine running on {}...] \nPrompt received: {}\n", target_device, prompt));
-        
-        if let Ok(token) = engine.generate_next_token(&dummy_tokens, 0) {
-            let _ = tx.blocking_send(format!("Generated next token ID matching: {}\n", token));
+        if !self.file_path.is_file() {
+            return Err(format!(
+                "Model file not found: {}. Download it first with 'download <model_id>'.",
+                self.file_path.display()
+            ));
         }
+
+        let tokenizer_path = self.tokenizer_path()?;
+        let tokenizer = tokenizers::Tokenizer::from_file(&tokenizer_path)
+            .map_err(|e| format!("Failed to load tokenizer {}: {e}", tokenizer_path.display()))?;
+
+        let formatted =
+            ArchitectureTemplate::format_prompt(&self.name, &options.system_prompt, prompt);
+        let encoding = tokenizer
+            .encode(formatted.as_str(), true)
+            .map_err(|e| format!("Failed to tokenize prompt: {e}"))?;
+        let prompt_tokens: Vec<u32> = encoding.get_ids().to_vec();
+        if prompt_tokens.is_empty() {
+            return Err("The prompt produced no tokens.".to_string());
+        }
+        if prompt_tokens.len() >= MAX_CONTEXT_TOKENS {
+            return Err(format!(
+                "Prompt is too long: {} tokens. The context limit is {} tokens including the reply.",
+                prompt_tokens.len(),
+                MAX_CONTEXT_TOKENS
+            ));
+        }
+        let max_new_tokens = options
+            .max_tokens
+            .min(MAX_CONTEXT_TOKENS - prompt_tokens.len());
+        if max_new_tokens == 0 {
+            return Err(format!(
+                "No space left for a reply: the prompt uses {} of {} context tokens.",
+                prompt_tokens.len(),
+                MAX_CONTEXT_TOKENS
+            ));
+        }
+
+        let mut engine = LocalCandleEngine::load_gguf_model(&self.file_path, options.use_gpu)?;
+
+        let mut logits_processor = LogitsProcessor::new(
+            options.seed,
+            options.temperature.map(|t| t as f64),
+            options.top_p.map(|p| p as f64),
+        );
+
+        let mut eos_tokens: Vec<u32> = ["<|eot_id|>", "<|end_of_text|>", "</s>"]
+            .iter()
+            .filter_map(|token| tokenizer.token_to_id(token))
+            .collect();
+        if eos_tokens.is_empty() {
+            eos_tokens.extend_from_slice(&FALLBACK_EOS_TOKENS);
+        }
+
+        // Prefill the whole prompt in one forward pass. This fills the model KV cache.
+        let mut logits = forward_logits(&mut engine, &prompt_tokens, 0)?;
+        let mut index_pos = prompt_tokens.len();
+
+        let mut generated: Vec<u32> = Vec::new();
+        let mut emitted = String::new();
+
+        for _ in 0..max_new_tokens {
+            if options.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let next_token = logits_processor
+                .sample(&logits)
+                .map_err(|e| format!("Token sampling failed: {e}"))?;
+            if eos_tokens.contains(&next_token) {
+                break;
+            }
+            generated.push(next_token);
+
+            let decoded = tokenizer
+                .decode(&generated, true)
+                .map_err(|e| format!("Failed to decode token: {e}"))?;
+            if decoded.len() > emitted.len() && decoded.starts_with(&emitted) {
+                let piece = decoded[emitted.len()..].to_string();
+                emitted = decoded;
+                if !piece.is_empty() && tx.blocking_send(piece).is_err() {
+                    // The UI stopped listening; stop generating.
+                    break;
+                }
+            }
+
+            if generated.len() >= max_new_tokens || options.cancel.load(Ordering::Relaxed) {
+                break;
+            }
+
+            // Feed only the new token; the KV cache holds the earlier tokens.
+            logits = forward_logits(&mut engine, &[next_token], index_pos)?;
+            index_pos += 1;
+        }
+
         Ok(())
     }
+}
+
+fn forward_logits(
+    engine: &mut LocalCandleEngine,
+    tokens: &[u32],
+    index_pos: usize,
+) -> Result<Tensor, String> {
+    let input = Tensor::new(tokens, &engine.device)
+        .map_err(|e| format!("Could not build input tensor: {e}"))?
+        .unsqueeze(0)
+        .map_err(|e| format!("Could not reshape input tensor: {e}"))?;
+    let logits = engine
+        .model_weights
+        .forward(&input, index_pos)
+        .map_err(|e| format!("Model forward pass failed: {e}"))?;
+    logits
+        .squeeze(0)
+        .map_err(|e| format!("Could not squeeze logits: {e}"))?
+        .to_dtype(DType::F32)
+        .map_err(|e| format!("Could not convert logits to f32: {e}"))
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -150,8 +226,13 @@ pub struct HFModelInfo {
 
 pub fn search_huggingface_models(query: String, tx: Sender<Vec<HFModelInfo>>) {
     std::thread::spawn(move || {
-        let url = format!("https://huggingface.co{}&sort=downloads&direction=-1&limit=5", query);
-        let client = reqwest::blocking::Client::builder().user_agent("AI-Hub-Desktop-App").build();
+        let url = format!(
+            "https://huggingface.co{}&sort=downloads&direction=-1&limit=5",
+            query
+        );
+        let client = reqwest::blocking::Client::builder()
+            .user_agent("AI-Hub-Desktop-App")
+            .build();
         if let Ok(client_ok) = client {
             if let Ok(response) = client_ok.get(&url).send() {
                 if let Ok(models) = response.json::<Vec<HFModelInfo>>() {
@@ -167,56 +248,51 @@ pub struct LocalCandleEngine {
     pub device: Device,
 }
 
+#[cfg(feature = "cuda")]
+fn select_device(use_gpu: bool) -> Result<Device, String> {
+    if use_gpu {
+        Device::new_cuda(0).map_err(|e| {
+            format!(
+                "CUDA device initialization failed: {e}. Disable GPU acceleration or fix the CUDA setup."
+            )
+        })
+    } else {
+        Ok(Device::Cpu)
+    }
+}
+
+#[cfg(not(feature = "cuda"))]
+fn select_device(use_gpu: bool) -> Result<Device, String> {
+    if use_gpu {
+        Err(
+            "GPU acceleration was requested, but this build has no CUDA support. Rebuild with the 'cuda' feature."
+                .to_string(),
+        )
+    } else {
+        Ok(Device::Cpu)
+    }
+}
+
 impl LocalCandleEngine {
-    // Feature 3: Hooked GPU Acceleration logic context flag
     pub fn load_gguf_model<P: AsRef<Path>>(file_path: P, use_gpu: bool) -> Result<Self, String> {
-        let device = if use_gpu {
-            Device::new_cuda(0).unwrap_or_else(|_| {
-                println!("CUDA hardware initialized failure, falling back to CPU.");
-                Device::Cpu
-            })
-        } else {
-            Device::Cpu
-        };
-        
-        let mut file = std::fs::File::open(file_path).map_err(|e| e.to_string())?;
+        let device = select_device(use_gpu)?;
+        let mut file = std::fs::File::open(file_path.as_ref())
+            .map_err(|e| format!("Could not open model file: {e}"))?;
         let model_content = candle_core::quantized::gguf_file::Content::read(&mut file)
-            .map_err(|e| format!("GGUF read error: {}", e))?;
+            .map_err(|e| format!("GGUF read error: {e}"))?;
         let model_weights = ModelWeights::from_gguf(model_content, &mut file, &device)
-            .map_err(|e| format!("Model instantiation failure: {}", e))?;
-        Ok(Self { model_weights, device })
-    }
-
-    pub fn generate_next_token(&mut self, input_tokens: &[u32], index_pos: usize) -> Result<u32, String> {
-        let tensor_input = Tensor::new(input_tokens, &self.device).map_err(|e| e.to_string())?.unsqueeze(0).map_err(|e| e.to_string())?;
-        let logits = self.model_weights.forward(&tensor_input, index_pos).map_err(|e| e.to_string())?;
-        let logits = logits.squeeze(0).map_err(|e| e.to_string())?;
-        let logits = logits.to_dtype(candle_core::DType::F32).map_err(|e| e.to_string())?;
-        let mut logits_processor = LogitsProcessor::new(299792458, Some(0.7), None);
-        let next_token = logits_processor.sample(&logits).map_err(|e| e.to_string())?;
-        Ok(next_token)
+            .map_err(|e| format!("Model load failed: {e}"))?;
+        Ok(Self {
+            model_weights,
+            device,
+        })
     }
 }
-
-impl LocalCandleEngine {
-    /// Validation Gatekeeper: Checks if a model file name already resides on disk
-    pub fn verify_local_binary_exists<P: AsRef<Path>>(dest_dir: P, model_url: &str) -> Option<std::path::PathBuf> {
-        let file_name = model_url.split('/').last().unwrap_or("model.gguf");
-        let local_path = dest_dir.as_ref().join(file_name);
-        if local_path.exists() && local_path.is_file() {
-            Some(local_path)
-        } else {
-            None
-        }
-    }
-}
-
-
 
 pub struct ArchitectureTemplate;
 
 impl ArchitectureTemplate {
-    /// Formats a raw user query string using the exact template specs of the targeted model profile
+    /// Format a user query with the prompt template of the selected model family.
     pub fn format_prompt(model_id: &str, system_prompt: &str, user_query: &str) -> String {
         if model_id.contains("Llama") {
             format!(
@@ -226,21 +302,26 @@ impl ArchitectureTemplate {
         } else if model_id.contains("Mistral") {
             format!("<s>[INST] {} \n\n {} [/INST]", system_prompt, user_query)
         } else if model_id.contains("Phi") {
-            format!("<|system|>\n{}<|end|>\n<|user|>\n{}<|end|>\n<|assistant|>\n", system_prompt, user_query)
+            format!(
+                "<|system|>\n{}<|end|>\n<|user|>\n{}<|end|>\n<|assistant|>\n",
+                system_prompt, user_query
+            )
         } else {
-            format!("System: {}\nUser: {}\nAssistant:", system_prompt, user_query)
+            format!(
+                "System: {}\nUser: {}\nAssistant:",
+                system_prompt, user_query
+            )
         }
     }
 }
 
-
 pub struct HermesAgentAdapter {
     pub session_id: String,
-    pub environment_path: std::path::PathBuf,
+    pub environment_path: PathBuf,
 }
 
 impl HermesAgentAdapter {
-    pub fn new(environment_path: std::path::PathBuf) -> Self {
+    pub fn new(environment_path: PathBuf) -> Self {
         Self {
             session_id: "hermes-core-secure-sandbox".to_string(),
             environment_path,
@@ -249,12 +330,8 @@ impl HermesAgentAdapter {
 }
 
 impl ModelAdapter for HermesAgentAdapter {
-    fn name(&self) -> String { "NousResearch-Hermes-Agent-Core".to_string() }
-    fn info(&self) -> ModelInfo {
-        ModelInfo {
-            id: "hermes-agent-autonomous-loop".to_string(),
-            name: "Hermes Self-Improving Agent System".to_string(),
-        }
+    fn name(&self) -> String {
+        "NousResearch-Hermes-Agent-Core".to_string()
     }
 
     fn generate_stream(
@@ -263,45 +340,47 @@ impl ModelAdapter for HermesAgentAdapter {
         _options: InferenceOptions,
         tx: tokio::sync::mpsc::Sender<String>,
     ) -> Result<(), String> {
-        let prompt_str = prompt.to_string();
-        let _target_bin = self.environment_path.join("bin").join("hermes.exe");
-        
-        std::thread::spawn(move || {
-            let _ = tx.blocking_send("\n>>> [HERMES AGENT INTERFACE] Spawning autonomous loop process...\n".to_string());
-            
-            // Execute the native hermes background binary utility pipeline pass
-            let cmd = std::process::Command::new("hermes")
-                .arg("chat")
-                .arg("--prompt")
-                .arg(&prompt_str)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn();
-
-            match cmd {
-                Ok(mut child) => {
-                    if let Some(stdout) = child.stdout.take() {
-                        let mut reader = std::io::BufReader::new(stdout);
-                        let mut buffer = [0; 512];
-                        // Continuous character typewriter loop mapping over streamed stdout data
-                        while let Ok(count) = reader.read(&mut buffer) {
-                            if count == 0 { break; }
-                            if let Ok(text_slice) = std::str::from_utf8(&buffer[..count]) {
-                                let _ = tx.blocking_send(text_slice.to_string());
-                            }
-                        }
-                    }
-                    let _ = child.wait();
+        let _ = &self.environment_path;
+        let mut child = std::process::Command::new("hermes")
+            .arg("chat")
+            .arg("--prompt")
+            .arg(prompt)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "The 'hermes' executable was not found in PATH. Install Hermes or add it to PATH and try again.".to_string()
+                } else {
+                    format!("Could not start 'hermes chat': {e}")
                 }
-                Err(_) => {
-                    let _ = tx.blocking_send("\n>>> [ERROR] Hermes execution failure. Make sure 'iex (irm https://nousresearch.com)' has been run locally.\n".to_string());
+            })?;
+
+        if let Some(stdout) = child.stdout.take() {
+            let mut reader = std::io::BufReader::new(stdout);
+            let mut buffer = [0u8; 512];
+            loop {
+                let count = reader
+                    .read(&mut buffer)
+                    .map_err(|e| format!("Could not read hermes output: {e}"))?;
+                if count == 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buffer[..count]).into_owned();
+                if tx.blocking_send(text).is_err() {
+                    break;
                 }
             }
-        });
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Could not wait for hermes process: {e}"))?;
+        if !status.success() {
+            return Err(format!("hermes chat exited with status {status}"));
+        }
         Ok(())
     }
 }
-
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct McpServerTool {
@@ -313,47 +392,100 @@ pub struct McpServerTool {
 pub struct HermesProcessController;
 
 impl HermesProcessController {
-    /// Spawns or terminates the background Hermes Messaging Gateway process safely
-    pub fn toggle_gateway(active: bool) -> Option<std::process::Child> {
-        if active {
-            println!("Gateway Controller: Initializing background Messaging Gateway process...");
-            std::process::Command::new("hermes")
-                .arg("gateway")
-                .arg("start")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok()
-        } else {
-            println!("Gateway Controller: Terminating messaging channels...");
-            let _ = std::process::Command::new("taskkill")
-                .args(&["/F", "/IM", "hermes.exe"])
-                .output();
-            None
-        }
+    /// Start `hermes gateway start` as a child process owned by this app.
+    pub fn start_gateway() -> Result<std::process::Child, String> {
+        std::process::Command::new("hermes")
+            .arg("gateway")
+            .arg("start")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    "The 'hermes' executable was not found in PATH. Install Hermes or add it to PATH and try again.".to_string()
+                } else {
+                    format!("Could not start 'hermes gateway start': {e}")
+                }
+            })
     }
 
-    /// Fetches mock/live connected MCP server modules currently configured in the environment
-    pub fn get_active_mcp_tools() -> Vec<McpServerTool> {
+    /// Stop only the gateway child process that this app started.
+    pub fn stop_gateway(child: &mut std::process::Child) -> Result<(), String> {
+        match child.try_wait() {
+            Ok(Some(_status)) => return Ok(()),
+            Ok(None) => {}
+            Err(e) => return Err(format!("Could not check gateway process state: {e}")),
+        }
+        child
+            .kill()
+            .map_err(|e| format!("Could not stop the Hermes gateway process: {e}"))?;
+        let _ = child.wait();
+        Ok(())
+    }
+
+    /// Static sample list for the UI demo. No MCP server is contacted, and these tools are not active.
+    pub fn get_sample_mcp_tools() -> Vec<McpServerTool> {
         vec![
             McpServerTool {
-                server_name: "computer-use-linux".to_string(),
+                server_name: "sample-server".to_string(),
                 tool_name: "desktop_screenshot".to_string(),
-                description: "Takes viewport snapshots for multimodal reasoning".to_string(),
+                description: "Sample entry: takes a screenshot. Not connected.".to_string(),
             },
             McpServerTool {
-                server_name: "memory-vault".to_string(),
-                tool_name: "fts5_session_recall".to_string(),
-                description: "Queries high-dimensional database timeline logs".to_string(),
+                server_name: "sample-server".to_string(),
+                tool_name: "session_recall".to_string(),
+                description: "Sample entry: searches session history. Not connected.".to_string(),
             },
             McpServerTool {
-                server_name: "filesystem-sandbox".to_string(),
-                tool_name: "secure_file_write".to_string(),
-                description: "Writes sandboxed source files to active directory trees".to_string(),
-            }
+                server_name: "sample-server".to_string(),
+                tool_name: "file_write".to_string(),
+                description: "Sample entry: writes a file. Not connected.".to_string(),
+            },
         ]
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub mod session_manager;
+    #[test]
+    fn formats_llama_prompt() {
+        let prompt = ArchitectureTemplate::format_prompt("Llama-3.2-1B-Instruct", "Sys", "Hi");
+        assert_eq!(
+            prompt,
+            "<|start_header_id|>system<|end_header_id|>\n\nSys<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
+        );
+    }
+
+    #[test]
+    fn formats_mistral_prompt() {
+        let prompt = ArchitectureTemplate::format_prompt("Mistral-7B-Instruct", "Sys", "Hi");
+        assert_eq!(prompt, "<s>[INST] Sys \n\n Hi [/INST]");
+    }
+
+    #[test]
+    fn formats_phi_prompt() {
+        let prompt = ArchitectureTemplate::format_prompt("Phi-3-mini", "Sys", "Hi");
+        assert_eq!(
+            prompt,
+            "<|system|>\nSys<|end|>\n<|user|>\nHi<|end|>\n<|assistant|>\n"
+        );
+    }
+
+    #[test]
+    fn formats_default_prompt() {
+        let prompt = ArchitectureTemplate::format_prompt("UnknownModel", "Sys", "Hi");
+        assert_eq!(prompt, "System: Sys\nUser: Hi\nAssistant:");
+    }
+
+    #[test]
+    fn sample_mcp_tools_are_labelled_as_samples() {
+        let tools = HermesProcessController::get_sample_mcp_tools();
+        assert!(!tools.is_empty());
+        assert!(tools.iter().all(|t| t.server_name == "sample-server"));
+        assert!(tools
+            .iter()
+            .all(|t| t.description.contains("Not connected")));
+    }
+}

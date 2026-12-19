@@ -1,10 +1,6 @@
-﻿target/
-**/*.pdb
-**/*.download
-**/*.bin
-.gitattributes
-
-/target/
-*.bin
+target/
+sessions/
 *.gguf
-*.json
+*.download
+*.bin
+.gitattributes
