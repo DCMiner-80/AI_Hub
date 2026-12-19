@@ -182,6 +182,89 @@ pub fn verify_local_model(models_dir: &Path, entry: &ModelEntry) -> Result<PathB
     Ok(gguf_path)
 }
 
+/// A model found in the local models folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalModel {
+    pub id: String,
+    pub gguf_path: PathBuf,
+    pub size_bytes: u64,
+    pub has_tokenizer: bool,
+    pub in_manifest: bool,
+    /// `Some(true)` when the file size equals the manifest size, `Some(false)` when it differs,
+    /// and `None` when the model is not listed in the manifest.
+    pub size_matches_manifest: Option<bool>,
+}
+
+impl LocalModel {
+    /// A local model can run when its tokenizer exists and its size does not contradict the manifest.
+    pub fn ready(&self) -> bool {
+        self.has_tokenizer && self.size_matches_manifest != Some(false)
+    }
+}
+
+/// Find the GGUF file in one model folder. Prefer `model.gguf`, then any other `*.gguf` file.
+fn find_gguf_in_dir(dir: &Path) -> Option<PathBuf> {
+    let standard = dir.join(MODEL_FILE_NAME);
+    if standard.is_file() {
+        return Some(standard);
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    let mut candidates: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .filter(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| ext.eq_ignore_ascii_case("gguf"))
+                .unwrap_or(false)
+        })
+        .collect();
+    candidates.sort();
+    candidates.into_iter().next()
+}
+
+/// Scan `<models_dir>/<model_id>/` folders and return every model with a GGUF file on disk.
+/// The tokenizer must be `tokenizer.json` next to the GGUF file, as `LoadedLocalModel` expects.
+pub fn discover_local_models(models_dir: &Path, manifest: &ModelsManifest) -> Vec<LocalModel> {
+    let mut models = Vec::new();
+    let Ok(entries) = fs::read_dir(models_dir) else {
+        return models;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(id) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.to_string())
+        else {
+            continue;
+        };
+        let Some(gguf_path) = find_gguf_in_dir(&path) else {
+            continue;
+        };
+        let size_bytes = fs::metadata(&gguf_path).map(|m| m.len()).unwrap_or(0);
+        let has_tokenizer = gguf_path
+            .parent()
+            .map(|parent| parent.join(TOKENIZER_FILE_NAME).is_file())
+            .unwrap_or(false);
+        let manifest_entry = manifest.find(&id);
+        models.push(LocalModel {
+            in_manifest: manifest_entry.is_some(),
+            size_matches_manifest: manifest_entry.map(|entry| entry.size_bytes == size_bytes),
+            id,
+            gguf_path,
+            size_bytes,
+            has_tokenizer,
+        });
+    }
+    models.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    models
+}
+
 enum ParallelError {
     RangeIgnored,
     Message(String),
@@ -670,6 +753,54 @@ mod tests {
         assert_eq!(gguf, model_file_path(&models_dir, &entry.id));
         fs::write(model_file_path(&models_dir, &entry.id), b"abd").unwrap();
         assert!(verify_local_model(&models_dir, &entry).is_err());
+        let _ = fs::remove_dir_all(&models_dir);
+    }
+
+    #[test]
+    fn discovers_local_models_in_models_folder() {
+        let models_dir =
+            std::env::temp_dir().join(format!("ai_hub_core_test_{}", uuid::Uuid::new_v4()));
+        let manifest = ModelsManifest::from_json(SAMPLE_MANIFEST).unwrap();
+
+        // Manifest model with the standard layout and a tokenizer.
+        let manifest_dir = model_dir(&models_dir, "Test-Model");
+        fs::create_dir_all(&manifest_dir).unwrap();
+        fs::write(model_file_path(&models_dir, "Test-Model"), b"abcde").unwrap();
+        fs::write(tokenizer_file_path(&models_dir, "Test-Model"), b"{}").unwrap();
+
+        // Extra local model that is not in the manifest and uses a custom GGUF file name.
+        let extra_dir = models_dir.join("My-Custom-Model");
+        fs::create_dir_all(&extra_dir).unwrap();
+        fs::write(extra_dir.join("custom-q4.gguf"), b"1234567").unwrap();
+
+        // Folder without a GGUF file (for example, a half-finished download) must be skipped.
+        let empty_dir = models_dir.join("No-Gguf");
+        fs::create_dir_all(&empty_dir).unwrap();
+        fs::write(empty_dir.join("model.gguf.download"), b"partial").unwrap();
+
+        let models = discover_local_models(&models_dir, &manifest);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "My-Custom-Model");
+        assert!(models[0].in_manifest == false);
+        assert_eq!(models[0].size_matches_manifest, None);
+        assert_eq!(models[0].size_bytes, 7);
+        assert!(!models[0].has_tokenizer);
+        assert!(!models[0].ready());
+        assert_eq!(models[0].gguf_path, extra_dir.join("custom-q4.gguf"));
+
+        assert_eq!(models[1].id, "Test-Model");
+        assert!(models[1].in_manifest);
+        assert_eq!(models[1].size_matches_manifest, Some(true));
+        assert!(models[1].has_tokenizer);
+        assert!(models[1].ready());
+
+        // A model whose size differs from the manifest is not ready.
+        fs::write(model_file_path(&models_dir, "Test-Model"), b"abcdef").unwrap();
+        let models = discover_local_models(&models_dir, &manifest);
+        let test_model = models.iter().find(|m| m.id == "Test-Model").unwrap();
+        assert_eq!(test_model.size_matches_manifest, Some(false));
+        assert!(!test_model.ready());
+
         let _ = fs::remove_dir_all(&models_dir);
     }
 

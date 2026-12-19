@@ -11,10 +11,17 @@ Cargo workspace with two crates:
 
 ## Features
 
-- **Local GGUF chat:** Select a model in the sidebar and send a prompt. The app loads the GGUF
-  file and the `tokenizer.json` next to it, formats the prompt for the model family, and streams
-  generated text into the chat and console. Temperature, top-p, max tokens, seed, and system
-  prompt come from the settings in the sidebar. A Stop button cancels a running generation.
+- **Models tab:** The **Models** tab at the top scans the models folder and lists the models
+  found on this computer. It shows the file path, size, whether `tokenizer.json` exists, and
+  whether the size matches the manifest. Press **Use this model** to select the model for chat.
+  **Rescan models folder** finds models added after the app started. Models that are not in the
+  manifest are listed too if they use the folder layout `<models_dir>/<model_id>/<name>.gguf`
+  with `tokenizer.json` next to the GGUF file.
+- **Local GGUF chat:** Select a model in the Models tab (or the sidebar combo) and send a prompt.
+  The app loads the GGUF file and the `tokenizer.json` next to it, formats the prompt for the
+  model family, and streams generated text into the chat and console. Temperature, top-p, max
+  tokens, seed, and system prompt come from the settings in the sidebar. A Stop button cancels
+  a running generation.
 - **Model downloads:** The Download panel lists the models from `models_manifest.json`. Downloads
   run in the background through a queue and show progress. Files are checked against the size
   and SHA-256 hash from the manifest before they are accepted; a bad file is deleted.
@@ -76,7 +83,7 @@ Type these into the input box at the bottom of the chat panel:
   the Download panel.
 - `clear`: Clears the console output.
 
-Any other text is sent to the selected model adapter.
+Any other text is sent to the selected model (the one selected in the **Models** tab).
 
 ---
 

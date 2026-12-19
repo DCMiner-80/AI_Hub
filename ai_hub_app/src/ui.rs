@@ -1,10 +1,21 @@
 use crate::ui_downloads::DownloadsPanel;
 use crate::worker::{TaskRequest, TaskSender, UiMessage};
+use ai_hub_core::downloader::{discover_local_models, LocalModel, ModelsManifest};
 use ai_hub_core::session_manager::SessionManager;
-use ai_hub_core::{InferenceOptions, ModelAdapter};
+use ai_hub_core::InferenceOptions;
 use eframe::egui;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Model id of the Hermes agent adapter. It is not a local GGUF model.
+pub const HERMES_MODEL_ID: &str = "NousResearch-Hermes-Agent-Core";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MainTab {
+    Chat,
+    Models,
+}
 
 #[derive(Clone)]
 pub struct DownloadProgress {
@@ -43,8 +54,11 @@ pub struct AppState {
     pub use_gpu: bool,
     pub cuda_available: bool,
     pub inference_receiver: Option<tokio::sync::mpsc::Receiver<String>>,
-    pub adapters: Vec<Arc<dyn ModelAdapter>>,
-    pub selected_adapter: usize,
+    pub manifest_path: PathBuf,
+    pub models_dir: PathBuf,
+    pub local_models: Vec<LocalModel>,
+    pub selected_model_id: String,
+    pub active_tab: MainTab,
     pub prompt: String,
     pub output: String,
     pub generating: bool,
@@ -64,12 +78,13 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(
-        adapters: Vec<Arc<dyn ModelAdapter>>,
+        manifest_path: PathBuf,
+        models_dir: PathBuf,
         task_tx: TaskSender,
         ui_rx: tokio::sync::mpsc::Receiver<UiMessage>,
         cuda_available: bool,
     ) -> Self {
-        Self {
+        let mut state = Self {
             system_prompt: "You are a helpful AI assistant.".to_string(),
             temperature: 0.7,
             top_p: 0.9,
@@ -78,8 +93,11 @@ impl AppState {
             use_gpu: false,
             cuda_available,
             inference_receiver: None,
-            adapters,
-            selected_adapter: 0,
+            manifest_path,
+            models_dir,
+            local_models: Vec::new(),
+            selected_model_id: String::new(),
+            active_tab: MainTab::Chat,
             prompt: String::new(),
             output: String::new(),
             generating: false,
@@ -95,6 +113,27 @@ impl AppState {
             session_manager: SessionManager::new(crate::paths::sessions_dir()),
             new_session_title: String::new(),
             new_session_model: String::new(),
+        };
+        state.refresh_models();
+        state
+    }
+
+    /// Rescan the models folder and keep the selection valid.
+    pub fn refresh_models(&mut self) {
+        let manifest = ModelsManifest::load_or_embedded(&self.manifest_path);
+        self.local_models = discover_local_models(&self.models_dir, &manifest);
+        let still_available = self.selected_model_id == HERMES_MODEL_ID
+            || self
+                .local_models
+                .iter()
+                .any(|model| model.id == self.selected_model_id);
+        if !still_available {
+            self.selected_model_id = self
+                .local_models
+                .iter()
+                .find(|model| model.ready())
+                .map(|model| model.id.clone())
+                .unwrap_or_default();
         }
     }
 
@@ -125,10 +164,11 @@ pub fn ui_update(app: &mut AppState, ctx: &egui::Context) {
                 if ui.button("✨ Initialize").clicked() && !app.new_session_title.trim().is_empty()
                 {
                     let model_name = if app.new_session_model.trim().is_empty() {
-                        app.adapters
-                            .get(app.selected_adapter)
-                            .map(|a| a.name())
-                            .unwrap_or_else(|| "local".to_string())
+                        if app.selected_model_id.is_empty() {
+                            "local".to_string()
+                        } else {
+                            app.selected_model_id.clone()
+                        }
                     } else {
                         app.new_session_model.clone()
                     };
@@ -160,24 +200,30 @@ pub fn ui_update(app: &mut AppState, ctx: &egui::Context) {
 
             ui.separator();
             ui.collapsing("⚙ Generation Settings", |ui| {
-                if !app.adapters.is_empty() {
-                    let selected_name = app
-                        .adapters
-                        .get(app.selected_adapter)
-                        .map(|a| a.name())
-                        .unwrap_or_default();
-                    egui::ComboBox::from_label("Model")
-                        .selected_text(selected_name)
-                        .show_ui(ui, |ui| {
-                            for (index, adapter) in app.adapters.iter().enumerate() {
-                                ui.selectable_value(
-                                    &mut app.selected_adapter,
-                                    index,
-                                    adapter.name(),
-                                );
-                            }
-                        });
-                }
+                let mut chosen = app.selected_model_id.clone();
+                let selected_text = if chosen.is_empty() {
+                    "(no model selected)".to_string()
+                } else {
+                    chosen.clone()
+                };
+                egui::ComboBox::from_label("Model")
+                    .selected_text(selected_text)
+                    .show_ui(ui, |ui| {
+                        for model in &app.local_models {
+                            let label = if model.ready() {
+                                model.id.clone()
+                            } else {
+                                format!("{} (not ready)", model.id)
+                            };
+                            ui.selectable_value(&mut chosen, model.id.clone(), label);
+                        }
+                        ui.selectable_value(
+                            &mut chosen,
+                            HERMES_MODEL_ID.to_string(),
+                            HERMES_MODEL_ID,
+                        );
+                    });
+                app.selected_model_id = chosen;
                 ui.label("System prompt:");
                 ui.add(
                     egui::TextEdit::multiline(&mut app.system_prompt)
@@ -213,7 +259,7 @@ pub fn ui_update(app: &mut AppState, ctx: &egui::Context) {
             });
         });
 
-    // 1. TOP GLOBAL MENU BAR
+    // 1. TOP GLOBAL MENU BAR WITH TABS
     egui::TopBottomPanel::top("global_taskbar_menu").show(ctx, |ui| {
         egui::menu::bar(ui, |ui| {
             ui.menu_button("📁 File", |ui| {
@@ -221,6 +267,21 @@ pub fn ui_update(app: &mut AppState, ctx: &egui::Context) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
+            ui.separator();
+            if ui
+                .selectable_label(app.active_tab == MainTab::Chat, "💬 Chat")
+                .clicked()
+            {
+                app.active_tab = MainTab::Chat;
+            }
+            if ui
+                .selectable_label(app.active_tab == MainTab::Models, "🧠 Models")
+                .clicked()
+            {
+                app.active_tab = MainTab::Models;
+                app.refresh_models();
+            }
+            ui.separator();
             ui.checkbox(&mut app.show_downloads, "📥 Show Downloader Window");
         });
     });
@@ -231,26 +292,122 @@ pub fn ui_update(app: &mut AppState, ctx: &egui::Context) {
     }
 
     // 3. LAYOUT MANAGER PANEL SPLITTER
-    egui::CentralPanel::default().show(ctx, |ui| {
-        if app.show_downloads {
-            ui.columns(2, |columns| {
-                columns[0].vertical(|ui| {
-                    render_chat_area(ui, app);
+    egui::CentralPanel::default().show(ctx, |ui| match app.active_tab {
+        MainTab::Models => render_models_tab(ui, app),
+        MainTab::Chat => {
+            if app.show_downloads {
+                ui.columns(2, |columns| {
+                    columns[0].vertical(|ui| {
+                        render_chat_area(ui, app);
+                    });
+                    columns[1].vertical(|ui| {
+                        ui.heading("📥 Download Control Management");
+                        if let Some(mut panel) = app.downloads_panel.take() {
+                            panel.ui(ui, app);
+                            app.downloads_panel = Some(panel);
+                        } else {
+                            ui.weak("Download panel is not initialised.");
+                        }
+                    });
                 });
-                columns[1].vertical(|ui| {
-                    ui.heading("📥 Download Control Management");
-                    if let Some(mut panel) = app.downloads_panel.take() {
-                        panel.ui(ui, app);
-                        app.downloads_panel = Some(panel);
-                    } else {
-                        ui.weak("Download panel is not initialised.");
-                    }
-                });
-            });
-        } else {
-            render_chat_area(ui, app);
+            } else {
+                render_chat_area(ui, app);
+            }
         }
     });
+}
+
+fn render_models_tab(ui: &mut egui::Ui, app: &mut AppState) {
+    ui.heading("🧠 Models");
+    ui.horizontal(|ui| {
+        ui.label("Models folder:");
+        ui.monospace(app.models_dir.to_string_lossy());
+    });
+    if ui.button("🔄 Rescan models folder").clicked() {
+        app.refresh_models();
+    }
+    ui.small("This list shows models found on this computer in the models folder.");
+    ui.separator();
+
+    if app.local_models.is_empty() {
+        ui.weak("No downloaded models were found in the models folder.");
+        ui.small("Open the Chat tab, show the Downloader window, and download a model.");
+        return;
+    }
+
+    let active_id = app.selected_model_id.clone();
+    let mut chosen: Option<String> = None;
+    egui::ScrollArea::vertical()
+        .id_source("models_tab_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for model in &app.local_models {
+                let is_selected = model.id == active_id;
+                let ready = model.ready();
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(&model.id);
+                        if is_selected {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(0, 200, 0),
+                                "✓ Selected for chat",
+                            );
+                        }
+                    });
+                    ui.small(format!(
+                        "File: {} ({:.1} MB)",
+                        model.gguf_path.display(),
+                        model.size_bytes as f64 / (1024.0 * 1024.0)
+                    ));
+                    if model.has_tokenizer {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(0, 200, 0),
+                            "Tokenizer: tokenizer.json found",
+                        );
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(220, 60, 60),
+                            "Tokenizer: tokenizer.json is missing. Download the model again to get it.",
+                        );
+                    }
+                    match model.size_matches_manifest {
+                        Some(true) => {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(0, 200, 0),
+                                "Size matches the models manifest.",
+                            );
+                        }
+                        Some(false) => {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(220, 60, 60),
+                                "File size does not match the models manifest. Download the model again.",
+                            );
+                        }
+                        None => {
+                            ui.weak("Not in the models manifest. Hash was not checked.");
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if is_selected {
+                            ui.add_enabled(false, egui::Button::new("✓ Selected"));
+                        } else if ui
+                            .add_enabled(ready, egui::Button::new("Use this model"))
+                            .clicked()
+                        {
+                            chosen = Some(model.id.clone());
+                        }
+                        if !ready {
+                            ui.weak("Fix the problem above before you use this model.");
+                        }
+                    });
+                });
+            }
+        });
+
+    if let Some(id) = chosen {
+        app.selected_model_id = id.clone();
+        app.append_console(&format!("\n[MODEL] Selected '{id}' for chat.\n"));
+    }
 }
 
 fn process_worker_messages(app: &mut AppState, ctx: &egui::Context) {
@@ -444,13 +601,33 @@ fn submit_prompt(app: &mut AppState) {
         return;
     }
 
-    if app.adapters.is_empty() {
-        app.output
-            .push_str("\n[ERROR] No model adapter is available.\n");
+    let model_id = app.selected_model_id.clone();
+    if model_id.is_empty() {
+        app.output.push_str(
+            "\n[ERROR] No model is selected. Open the Models tab and select a downloaded model.\n",
+        );
         return;
     }
-    let adapter_index = app.selected_adapter.min(app.adapters.len() - 1);
-    let model_name = app.adapters[adapter_index].name();
+    let model_path = if model_id == HERMES_MODEL_ID {
+        None
+    } else {
+        match app.local_models.iter().find(|model| model.id == model_id) {
+            Some(model) if model.ready() => Some(model.gguf_path.clone()),
+            Some(_) => {
+                app.output.push_str(&format!(
+                    "\n[ERROR] Model '{model_id}' is not ready. Open the Models tab to see why.\n"
+                ));
+                return;
+            }
+            None => {
+                app.output.push_str(&format!(
+                    "\n[ERROR] Model '{model_id}' is not in the models folder. Select a model in the Models tab.\n"
+                ));
+                return;
+            }
+        }
+    };
+    let model_name = model_id.clone();
 
     let session_id = match app
         .session_manager
@@ -486,7 +663,8 @@ fn submit_prompt(app: &mut AppState) {
 
     app.generating = true;
     let request = TaskRequest::Prompt {
-        adapter_index,
+        model_id,
+        model_path,
         prompt: input,
         options,
         tx: gen_tx,

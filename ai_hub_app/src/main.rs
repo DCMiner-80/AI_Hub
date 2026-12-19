@@ -1,8 +1,5 @@
 use std::sync::Arc;
 
-use ai_hub_core::downloader::{model_file_path, ModelsManifest};
-use ai_hub_core::{HermesAgentAdapter, LoadedLocalModel};
-
 mod download_scheduler;
 mod downloader_ui;
 mod paths;
@@ -20,7 +17,6 @@ impl eframe::App for AppState {
 
 fn main() -> eframe::Result<()> {
     let manifest_path = paths::manifest_path();
-    let manifest = ModelsManifest::load_or_embedded(&manifest_path);
     let models_dir = paths::models_dir();
     let _ = std::fs::create_dir_all(&models_dir);
     let _ = std::fs::create_dir_all(paths::sessions_dir());
@@ -42,20 +38,10 @@ fn main() -> eframe::Result<()> {
     ));
     scheduler.clone().start();
 
-    let mut active_models: Vec<Arc<dyn ai_hub_core::ModelAdapter>> = Vec::new();
-    for entry in &manifest.models {
-        active_models.push(Arc::new(LoadedLocalModel::new(
-            entry.id.clone(),
-            model_file_path(&models_dir, &entry.id),
-        )));
-    }
     let hermes_base_dir = paths::app_data_dir().join("hermes");
-    active_models.push(Arc::new(HermesAgentAdapter::new(hermes_base_dir)));
-
-    let worker_models = active_models.clone();
     let worker_scheduler = scheduler.clone();
     rt.spawn(async move {
-        crate::worker::run_worker_loop(task_rx, ui_tx, worker_models, worker_scheduler).await;
+        crate::worker::run_worker_loop(task_rx, ui_tx, hermes_base_dir, worker_scheduler).await;
     });
 
     let mut native_options = eframe::NativeOptions::default();
@@ -67,8 +53,13 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |_cc| {
             let wrapped_sender = crate::worker::TaskSender { tx: task_tx };
-            let mut app_instance =
-                AppState::new(active_models, wrapped_sender, ui_rx, cuda_available);
+            let mut app_instance = AppState::new(
+                manifest_path.clone(),
+                models_dir.clone(),
+                wrapped_sender,
+                ui_rx,
+                cuda_available,
+            );
             app_instance.downloads_panel = Some(crate::ui_downloads::DownloadsPanel::new(
                 manifest_path.clone(),
                 models_dir.clone(),
