@@ -16,10 +16,17 @@ Cargo workspace with two crates:
   whether the size matches the manifest. Press **Use this model** to select the model for chat.
   **Rescan models folder** finds models added after the app started. Models that are not in the
   manifest are listed too if they use the folder layout `<models_dir>/<model_id>/<name>.gguf`
-  with `tokenizer.json` next to the GGUF file.
+  with `tokenizer.json` next to the GGUF file, or if they are a loose `*.gguf` file in the models
+  folder with `tokenizer.json` in the same folder. The tab also lists the models installed in the
+  Ollama app (from `http://127.0.0.1:11434/api/tags`, or `OLLAMA_HOST` when set).
 - **Local GGUF chat:** Select a model in the Models tab (or the sidebar combo) and send a prompt.
   The app loads the GGUF file and the `tokenizer.json` next to it, formats the prompt for the
-  model family, and streams generated text into the chat and console. Temperature, top-p, max
+  model family (Llama, Qwen, Mistral, Phi, or a generic format), and streams generated text into
+  the chat and console. Qwen models use the ChatML prompt format and stop at `<|im_end|>` or
+  `<|endoftext|>`.
+- **Ollama chat:** Models installed in the Ollama app are listed in the Models tab. Select one and
+  send a prompt. The app sends the prompt to the local Ollama server (`POST /api/chat`) and
+  streams the reply back. The Ollama app must be running. Temperature, top-p, max
   tokens, seed, and system prompt come from the settings in the sidebar. A Stop button cancels
   a running generation.
 - **Model downloads:** The Download panel lists the models from `models_manifest.json`. Downloads
