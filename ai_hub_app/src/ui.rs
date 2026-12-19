@@ -367,7 +367,10 @@ fn render_models_tab(ui: &mut egui::Ui, app: &mut AppState) {
                     } else {
                         ui.colored_label(
                             egui::Color32::from_rgb(220, 60, 60),
-                            "Tokenizer: tokenizer.json is missing. Download the model again to get it.",
+                            format!(
+                                "Tokenizer: tokenizer.json is missing. Put a tokenizer.json file in {} (or download the model again).",
+                                app.models_dir.display()
+                            ),
                         );
                     }
                     match model.size_matches_manifest {
