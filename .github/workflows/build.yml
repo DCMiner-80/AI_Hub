@@ -1,47 +1,74 @@
-﻿name: Build & Publish Release Binaries
+name: CI & Release Binaries
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
+  pull_request:
 
 permissions:
   contents: write
 
 jobs:
+  test:
+    name: Check and Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Install Stable Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Build Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Workspace
+        run: cargo check --workspace
+
+      - name: Test Workspace
+        run: cargo test --workspace
+
   build-windows:
-    name: Package Executable Build
+    name: Package Windows Executable
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
     runs-on: windows-latest
 
     steps:
-      - name: Checkout Source Code Tree
+      - name: Checkout Source Code
         uses: actions/checkout@v4
 
-      - name: Install Stable Rust Toolchain Engine
+      - name: Install Stable Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Rust Workspace Build Cache Management
+      - name: Rust Build Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Compile Optimized Production Binary Layout
-        run: cargo build --release
+      - name: Build Release Workspace
+        run: cargo build --release --workspace
 
-      - name: Bundle Production Distribution Packages
+      - name: Bundle Distribution Package
         run: |
           mkdir dist
           cp .\target\release\ai_hub_app.exe .\dist\ai_hub_app.exe
+          cp .\models_manifest.json .\dist\models_manifest.json
           cp .\README.md .\dist\README.md
           cp .\LICENSE .\dist\LICENSE
           Compress-Archive -Path .\dist\* -DestinationPath .\ai_hub_app_windows_x64.zip
 
-      - name: Publish Compiled Binary Package Asset onto GitHub Releases
+      - name: Publish Release Asset
         uses: softprops/action-gh-release@v2
         with:
           files: ai_hub_app_windows_x64.zip
           name: AI Hub Desktop Release ${{ github.ref_name }}
           body: |
-            ## 🚀 Automated Production Binary Asset Bundle
-            Official release assets generated automatically by the pipeline workspace engines.
+            Windows build of AI Hub for release ${{ github.ref_name }}.
           draft: false
           prerelease: false
         env:
