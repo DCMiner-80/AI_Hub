@@ -294,14 +294,15 @@ pub struct ArchitectureTemplate;
 impl ArchitectureTemplate {
     /// Format a user query with the prompt template of the selected model family.
     pub fn format_prompt(model_id: &str, system_prompt: &str, user_query: &str) -> String {
-        if model_id.contains("Llama") {
+        let name = model_id.to_lowercase();
+        if name.contains("llama") {
             format!(
                 "<|start_header_id|>system<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
                 system_prompt, user_query
             )
-        } else if model_id.contains("Mistral") {
+        } else if name.contains("mistral") {
             format!("<s>[INST] {} \n\n {} [/INST]", system_prompt, user_query)
-        } else if model_id.contains("Phi") {
+        } else if name.contains("phi") {
             format!(
                 "<|system|>\n{}<|end|>\n<|user|>\n{}<|end|>\n<|assistant|>\n",
                 system_prompt, user_query
@@ -456,6 +457,13 @@ mod tests {
             prompt,
             "<|start_header_id|>system<|end_header_id|>\n\nSys<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
         );
+    }
+
+    #[test]
+    fn formats_llama_prompt_for_lowercase_name() {
+        let prompt = ArchitectureTemplate::format_prompt("llama3.1", "Sys", "Hi");
+        assert!(prompt.starts_with("<|start_header_id|>system<|end_header_id|>"));
+        assert!(prompt.ends_with("<|start_header_id|>assistant<|end_header_id|>\n\n"));
     }
 
     #[test]

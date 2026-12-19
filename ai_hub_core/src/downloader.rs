@@ -224,33 +224,36 @@ fn find_gguf_in_dir(dir: &Path) -> Option<PathBuf> {
     candidates.into_iter().next()
 }
 
-/// Scan `<models_dir>/<model_id>/` folders and return every model with a GGUF file on disk.
-/// The tokenizer must be `tokenizer.json` next to the GGUF file, as `LoadedLocalModel` expects.
+/// True when the file name ends with `.gguf` (case does not matter).
+fn is_gguf_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("gguf"))
+            .unwrap_or(false)
+}
+
+/// True when `tokenizer.json` sits next to the GGUF file, or in the models folder itself.
+fn has_tokenizer_for(gguf_path: &Path, models_dir: &Path) -> bool {
+    let next_to_file = gguf_path
+        .parent()
+        .map(|parent| parent.join(TOKENIZER_FILE_NAME).is_file())
+        .unwrap_or(false);
+    next_to_file || models_dir.join(TOKENIZER_FILE_NAME).is_file()
+}
+
+/// Scan `<models_dir>/<model_id>/` folders and top-level `*.gguf` files in the models folder.
+/// The tokenizer must be `tokenizer.json` next to the GGUF file (or in the models folder),
+/// as `LoadedLocalModel` expects.
 pub fn discover_local_models(models_dir: &Path, manifest: &ModelsManifest) -> Vec<LocalModel> {
     let mut models = Vec::new();
     let Ok(entries) = fs::read_dir(models_dir) else {
         return models;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(id) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| name.to_string())
-        else {
-            continue;
-        };
-        let Some(gguf_path) = find_gguf_in_dir(&path) else {
-            continue;
-        };
+    let mut push_model = |id: String, gguf_path: PathBuf| {
         let size_bytes = fs::metadata(&gguf_path).map(|m| m.len()).unwrap_or(0);
-        let has_tokenizer = gguf_path
-            .parent()
-            .map(|parent| parent.join(TOKENIZER_FILE_NAME).is_file())
-            .unwrap_or(false);
+        let has_tokenizer = has_tokenizer_for(&gguf_path, models_dir);
         let manifest_entry = manifest.find(&id);
         models.push(LocalModel {
             in_manifest: manifest_entry.is_some(),
@@ -260,6 +263,32 @@ pub fn discover_local_models(models_dir: &Path, manifest: &ModelsManifest) -> Ve
             size_bytes,
             has_tokenizer,
         });
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let Some(id) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.to_string())
+            else {
+                continue;
+            };
+            let Some(gguf_path) = find_gguf_in_dir(&path) else {
+                continue;
+            };
+            push_model(id, gguf_path);
+        } else if is_gguf_file(&path) {
+            // A GGUF file placed directly in the models folder, for example `llama3.1.gguf`.
+            let Some(stem) = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .map(|name| name.to_string())
+            else {
+                continue;
+            };
+            push_model(stem, path);
+        }
     }
     models.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
     models
@@ -800,6 +829,41 @@ mod tests {
         let test_model = models.iter().find(|m| m.id == "Test-Model").unwrap();
         assert_eq!(test_model.size_matches_manifest, Some(false));
         assert!(!test_model.ready());
+
+        let _ = fs::remove_dir_all(&models_dir);
+    }
+
+    #[test]
+    fn discovers_loose_gguf_files_and_tokenizer_in_models_folder() {
+        let models_dir =
+            std::env::temp_dir().join(format!("ai_hub_core_test_{}", uuid::Uuid::new_v4()));
+        let manifest = ModelsManifest::from_json(SAMPLE_MANIFEST).unwrap();
+        fs::create_dir_all(&models_dir).unwrap();
+
+        // A GGUF file directly in the models folder, without any tokenizer.
+        fs::write(models_dir.join("llama3.1.gguf"), b"1234").unwrap();
+        let models = discover_local_models(&models_dir, &manifest);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "llama3.1");
+        assert_eq!(models[0].gguf_path, models_dir.join("llama3.1.gguf"));
+        assert!(!models[0].has_tokenizer);
+        assert!(!models[0].ready());
+
+        // The tokenizer in the models folder applies to the loose GGUF file.
+        fs::write(models_dir.join(TOKENIZER_FILE_NAME), b"{}").unwrap();
+        let models = discover_local_models(&models_dir, &manifest);
+        assert!(models[0].has_tokenizer);
+        assert!(models[0].ready());
+
+        // A second GGUF file in its own folder uses the tokenizer in the models folder too.
+        let custom_dir = models_dir.join("Custom");
+        fs::create_dir_all(&custom_dir).unwrap();
+        fs::write(custom_dir.join("My-Model.GGUF"), b"12345").unwrap();
+        let models = discover_local_models(&models_dir, &manifest);
+        assert_eq!(models.len(), 2);
+        let custom = models.iter().find(|m| m.id == "Custom").unwrap();
+        assert!(custom.has_tokenizer);
+        assert!(custom.ready());
 
         let _ = fs::remove_dir_all(&models_dir);
     }
