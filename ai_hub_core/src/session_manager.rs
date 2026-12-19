@@ -1,7 +1,6 @@
-﻿use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -69,13 +68,24 @@ impl SessionManager {
         }
     }
 
+    /// Write to a temporary file first, then rename it over the session file, so a crash
+    /// during a write cannot leave a truncated JSON file.
     fn save_session(&self, id: &str) {
-        if let Some(session) = self.sessions.get(id) {
-            if let Ok(json) = serde_json::to_string_pretty(session) {
-                if let Ok(mut file) = File::create(self.storage_dir.join(format!("{}.json", id))) {
-                    let _ = file.write_all(json.as_bytes());
-                }
-            }
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let Ok(json) = serde_json::to_string_pretty(session) else {
+            return;
+        };
+        let path = self.storage_dir.join(format!("{id}.json"));
+        let tmp_path = self.storage_dir.join(format!("{id}.json.tmp"));
+        if let Err(error) = fs::write(&tmp_path, json.as_bytes()) {
+            eprintln!("Could not write temporary session file: {error}");
+            return;
+        }
+        if let Err(error) = fs::rename(&tmp_path, &path) {
+            let _ = fs::remove_file(&tmp_path);
+            eprintln!("Could not save session file {}: {error}", path.display());
         }
     }
 
@@ -92,5 +102,26 @@ impl SessionManager {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_reloads_sessions() {
+        let dir = std::env::temp_dir().join(format!("ai_hub_session_test_{}", Uuid::new_v4()));
+        let mut manager = SessionManager::new(&dir);
+        let id = manager.create_session("Test session", "Llama");
+        manager.add_message(&id, "user", "Hello");
+        manager.add_message(&id, "assistant", "Hi");
+
+        let reloaded = SessionManager::new(&dir);
+        let session = reloaded.sessions.get(&id).unwrap();
+        assert_eq!(session.messages.len(), 2);
+        assert_eq!(session.messages[1].content, "Hi");
+        assert!(!dir.join(format!("{id}.json.tmp")).exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
