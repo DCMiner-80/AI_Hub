@@ -1,6 +1,7 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use ai_hub_core::{InferenceOptions, ModelAdapter};
+use ai_hub_core::{HermesAgentAdapter, InferenceOptions, LoadedLocalModel, ModelAdapter};
 
 use crate::download_scheduler::DownloadScheduler;
 
@@ -18,7 +19,9 @@ pub struct TaskSender {
 
 pub enum TaskRequest {
     Prompt {
-        adapter_index: usize,
+        model_id: String,
+        /// GGUF file to run. `None` selects the Hermes agent adapter.
+        model_path: Option<PathBuf>,
         prompt: String,
         options: InferenceOptions,
         tx: tokio::sync::mpsc::Sender<String>,
@@ -28,32 +31,26 @@ pub enum TaskRequest {
     },
 }
 
-/// Background worker loop. It runs prompts on the selected model adapter and
+/// Background worker loop. It runs prompts on the selected model and
 /// queues download requests for the download scheduler.
 pub async fn run_worker_loop(
     mut task_rx: tokio::sync::mpsc::Receiver<TaskRequest>,
     ui_tx: tokio::sync::mpsc::Sender<UiMessage>,
-    adapters: Vec<Arc<dyn ModelAdapter>>,
+    hermes_base_dir: PathBuf,
     scheduler: Arc<DownloadScheduler>,
 ) {
     while let Some(task) = task_rx.recv().await {
         match task {
             TaskRequest::Prompt {
-                adapter_index,
+                model_id,
+                model_path,
                 prompt,
                 options,
                 tx,
             } => {
-                let Some(adapter) = adapters.get(adapter_index).cloned() else {
-                    let _ = ui_tx
-                        .send(UiMessage::GenerationDone {
-                            adapter: "unknown".to_string(),
-                            result: Err(format!(
-                                "Selected model index {adapter_index} does not exist."
-                            )),
-                        })
-                        .await;
-                    continue;
+                let adapter: Arc<dyn ModelAdapter> = match model_path {
+                    Some(path) => Arc::new(LoadedLocalModel::new(model_id, path)),
+                    None => Arc::new(HermesAgentAdapter::new(hermes_base_dir.clone())),
                 };
                 let adapter_name = adapter.name();
                 let ui_tx_done = ui_tx.clone();
