@@ -23,7 +23,10 @@ Cargo workspace with two crates:
   The app loads the GGUF file and the `tokenizer.json` next to it, formats the prompt for the
   model family (Llama, Qwen, Mistral, Phi, or a generic format), and streams generated text into
   the chat and console. Qwen models use the ChatML prompt format and stop at `<|im_end|>` or
-  `<|endoftext|>`.
+  `<|endoftext|>`. Local GGUF files must be dense Llama (`general.architecture` = `llama`, for
+  example Llama 3.1 or Llama 3.2) or dense Qwen2/Qwen2.5 (`qwen2`, for example
+  Qwen2.5-Coder-7B-Instruct GGUF). Other architectures, such as mixture-of-experts Qwen3 models
+  (`qwen3moe`), show an "Unsupported GGUF architecture" error. Use the Ollama app for those.
 - **Ollama chat:** Models installed in the Ollama app are listed in the Models tab. Select one and
   send a prompt. The app sends the prompt to the local Ollama server (`POST /api/chat`) and
   streams the reply back. The Ollama app must be running. Temperature, top-p, max
