@@ -10,6 +10,7 @@ use candle_transformers::generation::LogitsProcessor;
 use candle_transformers::models::quantized_llama::ModelWeights;
 
 pub mod downloader;
+pub mod ollama;
 pub mod session_manager;
 
 /// True when this crate was compiled with the optional `cuda` feature.
@@ -20,6 +21,14 @@ pub const MAX_CONTEXT_TOKENS: usize = 2048;
 
 /// Token IDs that end a Llama 3 generation if the tokenizer does not expose them by name.
 const FALLBACK_EOS_TOKENS: [u32; 2] = [128009, 128001];
+/// Token names that end a generation. Llama 3 and Qwen use different names.
+const EOS_TOKEN_NAMES: [&str; 5] = [
+    "<|eot_id|>",
+    "<|end_of_text|>",
+    "</s>",
+    "<|im_end|>",
+    "<|endoftext|>",
+];
 
 #[derive(Debug, Clone)]
 pub struct InferenceOptions {
@@ -144,7 +153,7 @@ impl ModelAdapter for LoadedLocalModel {
             options.top_p.map(|p| p as f64),
         );
 
-        let mut eos_tokens: Vec<u32> = ["<|eot_id|>", "<|end_of_text|>", "</s>"]
+        let mut eos_tokens: Vec<u32> = EOS_TOKEN_NAMES
             .iter()
             .filter_map(|token| tokenizer.token_to_id(token))
             .collect();
@@ -298,6 +307,12 @@ impl ArchitectureTemplate {
         if name.contains("llama") {
             format!(
                 "<|start_header_id|>system<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+                system_prompt, user_query
+            )
+        } else if name.contains("qwen") {
+            // ChatML format, used by Qwen models.
+            format!(
+                "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
                 system_prompt, user_query
             )
         } else if name.contains("mistral") {
@@ -464,6 +479,18 @@ mod tests {
         let prompt = ArchitectureTemplate::format_prompt("llama3.1", "Sys", "Hi");
         assert!(prompt.starts_with("<|start_header_id|>system<|end_header_id|>"));
         assert!(prompt.ends_with("<|start_header_id|>assistant<|end_header_id|>\n\n"));
+    }
+
+    #[test]
+    fn formats_qwen_prompt() {
+        let prompt =
+            ArchitectureTemplate::format_prompt("Qwen3-Coder-30B-A3B-Instruct", "Sys", "Hi");
+        assert_eq!(
+            prompt,
+            "<|im_start|>system\nSys<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"
+        );
+        let lower = ArchitectureTemplate::format_prompt("qwen2.5-coder:7b", "Sys", "Hi");
+        assert_eq!(lower, prompt);
     }
 
     #[test]

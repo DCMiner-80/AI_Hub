@@ -1,6 +1,7 @@
 use crate::ui_downloads::DownloadsPanel;
-use crate::worker::{TaskRequest, TaskSender, UiMessage};
+use crate::worker::{PromptTarget, TaskRequest, TaskSender, UiMessage};
 use ai_hub_core::downloader::{discover_local_models, LocalModel, ModelsManifest};
+use ai_hub_core::ollama::{self, OllamaModel};
 use ai_hub_core::session_manager::SessionManager;
 use ai_hub_core::InferenceOptions;
 use eframe::egui;
@@ -57,6 +58,8 @@ pub struct AppState {
     pub manifest_path: PathBuf,
     pub models_dir: PathBuf,
     pub local_models: Vec<LocalModel>,
+    pub ollama_models: Vec<OllamaModel>,
+    pub ollama_error: Option<String>,
     pub selected_model_id: String,
     pub active_tab: MainTab,
     pub prompt: String,
@@ -96,6 +99,8 @@ impl AppState {
             manifest_path,
             models_dir,
             local_models: Vec::new(),
+            ollama_models: Vec::new(),
+            ollama_error: None,
             selected_model_id: String::new(),
             active_tab: MainTab::Chat,
             prompt: String::new(),
@@ -118,15 +123,29 @@ impl AppState {
         state
     }
 
-    /// Rescan the models folder and keep the selection valid.
+    /// Rescan the models folder and the Ollama app, and keep the selection valid.
     pub fn refresh_models(&mut self) {
         let manifest = ModelsManifest::load_or_embedded(&self.manifest_path);
         self.local_models = discover_local_models(&self.models_dir, &manifest);
+        match ollama::list_models(&ollama::base_url()) {
+            Ok(models) => {
+                self.ollama_models = models;
+                self.ollama_error = None;
+            }
+            Err(error) => {
+                self.ollama_models = Vec::new();
+                self.ollama_error = Some(error);
+            }
+        }
         let still_available = self.selected_model_id == HERMES_MODEL_ID
             || self
                 .local_models
                 .iter()
-                .any(|model| model.id == self.selected_model_id);
+                .any(|model| model.id == self.selected_model_id)
+            || self
+                .ollama_models
+                .iter()
+                .any(|model| model.name == self.selected_model_id);
         if !still_available {
             self.selected_model_id = self
                 .local_models
@@ -216,6 +235,13 @@ pub fn ui_update(app: &mut AppState, ctx: &egui::Context) {
                                 format!("{} (not ready)", model.id)
                             };
                             ui.selectable_value(&mut chosen, model.id.clone(), label);
+                        }
+                        for model in &app.ollama_models {
+                            ui.selectable_value(
+                                &mut chosen,
+                                model.name.clone(),
+                                format!("{} (Ollama)", model.name),
+                            );
                         }
                         ui.selectable_value(
                             &mut chosen,
@@ -326,21 +352,23 @@ fn render_models_tab(ui: &mut egui::Ui, app: &mut AppState) {
     if ui.button("🔄 Rescan models folder").clicked() {
         app.refresh_models();
     }
-    ui.small("This list shows models found on this computer in the models folder.");
+    ui.small(
+        "This list shows models found in the models folder and models installed in the Ollama app.",
+    );
     ui.separator();
-
-    if app.local_models.is_empty() {
-        ui.weak("No downloaded models were found in the models folder.");
-        ui.small("Open the Chat tab, show the Downloader window, and download a model.");
-        return;
-    }
 
     let active_id = app.selected_model_id.clone();
     let mut chosen: Option<String> = None;
+    let ollama_url = ollama::base_url();
     egui::ScrollArea::vertical()
         .id_source("models_tab_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.strong("Models folder");
+            if app.local_models.is_empty() {
+                ui.weak("No downloaded models were found in the models folder.");
+                ui.small("Open the Chat tab, show the Downloader window, and download a model.");
+            }
             for model in &app.local_models {
                 let is_selected = model.id == active_id;
                 let ready = model.ready();
@@ -401,6 +429,45 @@ fn render_models_tab(ui: &mut egui::Ui, app: &mut AppState) {
                         }
                         if !ready {
                             ui.weak("Fix the problem above before you use this model.");
+                        }
+                    });
+                });
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.strong("Ollama app");
+            match &app.ollama_error {
+                Some(error) => {
+                    ui.weak(error);
+                }
+                None if app.ollama_models.is_empty() => {
+                    ui.weak("No models were found in the Ollama app. Install a model in Ollama and press Rescan models folder.");
+                }
+                None => {}
+            }
+            for model in &app.ollama_models {
+                let is_selected = model.name == active_id;
+                ui.group(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(&model.name);
+                        if is_selected {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(0, 200, 0),
+                                "✓ Selected for chat",
+                            );
+                        }
+                    });
+                    ui.small(format!(
+                        "Ollama model ({:.1} MB). Runs through the Ollama app at {}.",
+                        model.size_bytes as f64 / (1024.0 * 1024.0),
+                        ollama_url
+                    ));
+                    ui.horizontal(|ui| {
+                        if is_selected {
+                            ui.add_enabled(false, egui::Button::new("✓ Selected"));
+                        } else if ui.button("Use this model").clicked() {
+                            chosen = Some(model.name.clone());
                         }
                     });
                 });
@@ -611,24 +678,23 @@ fn submit_prompt(app: &mut AppState) {
         );
         return;
     }
-    let model_path = if model_id == HERMES_MODEL_ID {
-        None
-    } else {
-        match app.local_models.iter().find(|model| model.id == model_id) {
-            Some(model) if model.ready() => Some(model.gguf_path.clone()),
-            Some(_) => {
-                app.output.push_str(&format!(
-                    "\n[ERROR] Model '{model_id}' is not ready. Open the Models tab to see why.\n"
-                ));
-                return;
-            }
-            None => {
-                app.output.push_str(&format!(
-                    "\n[ERROR] Model '{model_id}' is not in the models folder. Select a model in the Models tab.\n"
-                ));
-                return;
-            }
+    let target = if model_id == HERMES_MODEL_ID {
+        PromptTarget::Hermes
+    } else if let Some(model) = app.local_models.iter().find(|model| model.id == model_id) {
+        if !model.ready() {
+            app.output.push_str(&format!(
+                "\n[ERROR] Model '{model_id}' is not ready. Open the Models tab to see why.\n"
+            ));
+            return;
         }
+        PromptTarget::Local(model.gguf_path.clone())
+    } else if app.ollama_models.iter().any(|model| model.name == model_id) {
+        PromptTarget::Ollama(model_id.clone())
+    } else {
+        app.output.push_str(&format!(
+            "\n[ERROR] Model '{model_id}' is not in the models folder or the Ollama app. Select a model in the Models tab.\n"
+        ));
+        return;
     };
     let model_name = model_id.clone();
 
@@ -667,7 +733,7 @@ fn submit_prompt(app: &mut AppState) {
     app.generating = true;
     let request = TaskRequest::Prompt {
         model_id,
-        model_path,
+        target,
         prompt: input,
         options,
         tx: gen_tx,

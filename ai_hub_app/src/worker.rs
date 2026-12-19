@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ai_hub_core::{HermesAgentAdapter, InferenceOptions, LoadedLocalModel, ModelAdapter};
+use ai_hub_core::{
+    ollama::OllamaModelAdapter, HermesAgentAdapter, InferenceOptions, LoadedLocalModel,
+    ModelAdapter,
+};
 
 use crate::download_scheduler::DownloadScheduler;
 
@@ -17,11 +20,17 @@ pub struct TaskSender {
     pub tx: tokio::sync::mpsc::Sender<TaskRequest>,
 }
 
+/// Where a prompt is sent: a local GGUF file, the Ollama app, or the Hermes agent.
+pub enum PromptTarget {
+    Local(PathBuf),
+    Ollama(String),
+    Hermes,
+}
+
 pub enum TaskRequest {
     Prompt {
         model_id: String,
-        /// GGUF file to run. `None` selects the Hermes agent adapter.
-        model_path: Option<PathBuf>,
+        target: PromptTarget,
         prompt: String,
         options: InferenceOptions,
         tx: tokio::sync::mpsc::Sender<String>,
@@ -43,14 +52,17 @@ pub async fn run_worker_loop(
         match task {
             TaskRequest::Prompt {
                 model_id,
-                model_path,
+                target,
                 prompt,
                 options,
                 tx,
             } => {
-                let adapter: Arc<dyn ModelAdapter> = match model_path {
-                    Some(path) => Arc::new(LoadedLocalModel::new(model_id, path)),
-                    None => Arc::new(HermesAgentAdapter::new(hermes_base_dir.clone())),
+                let adapter: Arc<dyn ModelAdapter> = match target {
+                    PromptTarget::Local(path) => Arc::new(LoadedLocalModel::new(model_id, path)),
+                    PromptTarget::Ollama(model) => Arc::new(OllamaModelAdapter::new(model)),
+                    PromptTarget::Hermes => {
+                        Arc::new(HermesAgentAdapter::new(hermes_base_dir.clone()))
+                    }
                 };
                 let adapter_name = adapter.name();
                 let ui_tx_done = ui_tx.clone();
