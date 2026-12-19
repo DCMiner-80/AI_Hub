@@ -5,9 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
+use candle_core::quantized::gguf_file;
 use candle_core::{DType, Device, Tensor};
 use candle_transformers::generation::LogitsProcessor;
-use candle_transformers::models::quantized_llama::ModelWeights;
+use candle_transformers::models::quantized_llama::ModelWeights as LlamaWeights;
+use candle_transformers::models::quantized_qwen2::ModelWeights as Qwen2Weights;
 
 pub mod downloader;
 pub mod ollama;
@@ -259,8 +261,45 @@ pub fn search_huggingface_models(query: String, tx: Sender<Vec<HFModelInfo>>) {
     });
 }
 
+/// GGUF loader family, chosen from the `general.architecture` metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GgufArchitecture {
+    /// Dense Llama models (Llama 1, 2, 3, 3.1, 3.2).
+    Llama,
+    /// Dense Qwen2 and Qwen2.5 models.
+    Qwen2,
+}
+
+/// Pick the GGUF loader for an architecture name from the GGUF metadata.
+/// An empty name uses the Llama loader, which was the only loader before.
+pub fn select_gguf_architecture(architecture: Option<&str>) -> Result<GgufArchitecture, String> {
+    let name = architecture.unwrap_or_default().trim().to_lowercase();
+    match name.as_str() {
+        "" | "llama" => Ok(GgufArchitecture::Llama),
+        "qwen2" => Ok(GgufArchitecture::Qwen2),
+        other => Err(format!(
+            "Unsupported GGUF architecture '{other}'. This app loads Llama (llama) and Qwen2/Qwen2.5 (qwen2) GGUF files. Use the Ollama app for other models."
+        )),
+    }
+}
+
+/// Loaded model weights for one of the supported GGUF architectures.
+pub enum LocalModelWeights {
+    Llama(LlamaWeights),
+    Qwen2(Qwen2Weights),
+}
+
+impl LocalModelWeights {
+    pub fn forward(&mut self, input: &Tensor, index_pos: usize) -> candle_core::Result<Tensor> {
+        match self {
+            Self::Llama(weights) => weights.forward(input, index_pos),
+            Self::Qwen2(weights) => weights.forward(input, index_pos),
+        }
+    }
+}
+
 pub struct LocalCandleEngine {
-    pub model_weights: ModelWeights,
+    pub model_weights: LocalModelWeights,
     pub device: Device,
 }
 
@@ -294,10 +333,19 @@ impl LocalCandleEngine {
         let device = select_device(use_gpu)?;
         let mut file = std::fs::File::open(file_path.as_ref())
             .map_err(|e| format!("Could not open model file: {e}"))?;
-        let model_content = candle_core::quantized::gguf_file::Content::read(&mut file)
-            .map_err(|e| format!("GGUF read error: {e}"))?;
-        let model_weights = ModelWeights::from_gguf(model_content, &mut file, &device)
-            .map_err(|e| format!("Model load failed: {e}"))?;
+        let model_content =
+            gguf_file::Content::read(&mut file).map_err(|e| format!("GGUF read error: {e}"))?;
+        let architecture = match model_content.metadata.get("general.architecture") {
+            Some(gguf_file::Value::String(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        let model_weights = match select_gguf_architecture(architecture)? {
+            GgufArchitecture::Llama => LlamaWeights::from_gguf(model_content, &mut file, &device)
+                .map(LocalModelWeights::Llama),
+            GgufArchitecture::Qwen2 => Qwen2Weights::from_gguf(model_content, &mut file, &device)
+                .map(LocalModelWeights::Qwen2),
+        }
+        .map_err(|e| format!("Model load failed: {e}"))?;
         Ok(Self {
             model_weights,
             device,
@@ -498,6 +546,30 @@ mod tests {
         );
         let lower = ArchitectureTemplate::format_prompt("qwen2.5-coder:7b", "Sys", "Hi");
         assert_eq!(lower, prompt);
+    }
+
+    #[test]
+    fn selects_gguf_loader_by_architecture() {
+        assert_eq!(
+            select_gguf_architecture(Some("llama")).unwrap(),
+            GgufArchitecture::Llama
+        );
+        assert_eq!(
+            select_gguf_architecture(Some("Qwen2")).unwrap(),
+            GgufArchitecture::Qwen2
+        );
+        // Older GGUF files without the architecture key use the Llama loader.
+        assert_eq!(
+            select_gguf_architecture(None).unwrap(),
+            GgufArchitecture::Llama
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_gguf_architecture() {
+        let error = select_gguf_architecture(Some("qwen3moe")).unwrap_err();
+        assert!(error.contains("qwen3moe"));
+        assert!(error.contains("Ollama"));
     }
 
     #[test]
